@@ -474,6 +474,38 @@ namespace DeskPulse
             return 60;
         }
 
+        public const uint SRCCOPY = 0x00CC0020;
+        public const uint BI_RGB = 0;
+        public const uint DIB_RGB_COLORS = 0;
+
+        [DllImport("gdi32.dll", ExactSpelling = true, SetLastError = true)]
+        public static extern bool BitBlt(IntPtr hdcDest, int xDest, int yDest, int w, int h, IntPtr hdcSrc, int xSrc, int ySrc, uint rop);
+        [DllImport("gdi32.dll", ExactSpelling = true, SetLastError = true)]
+        public static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO pbmi, uint usage, out IntPtr ppvBits, IntPtr hSection, uint offset);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct BITMAPINFOHEADER
+        {
+            public uint biSize;
+            public int biWidth;
+            public int biHeight;
+            public ushort biPlanes;
+            public ushort biBitCount;
+            public uint biCompression;
+            public uint biSizeImage;
+            public int biXPelsPerMeter;
+            public int biYPelsPerMeter;
+            public uint biClrUsed;
+            public uint biClrImportant;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct BITMAPINFO
+        {
+            public BITMAPINFOHEADER bmiHeader;
+            public uint bmiColors;
+        }
+
         [DllImport("kernel32.dll")] public static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
         [DllImport("kernel32.dll")] public static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern bool GetDiskFreeSpaceExW(string lpDirectoryName, out ulong freeAvailable, out ulong totalBytes, out ulong totalFree);
@@ -1457,12 +1489,31 @@ namespace DeskPulse
         private float _hoverCellFade;
         private int _lastDrawnHoverCell = -1;
 
-        // Real-time GlassExplorer SDF lens refraction state (LUT + reusable zero-GC buffers)
-        private Bitmap _capBmp;
-        private Graphics _capG;
+        // Real-time GlassExplorer SDF lens refraction state (persistent native DIB BitBlt + LUT + two-layer cache)
+        private IntPtr _screenDc;
+        private IntPtr _capDc;
+        private IntPtr _capDib;
+        private IntPtr _capDibOld;
+        private IntPtr _capDibBits;
+        private int _capDibW, _capDibH;
+        private IntPtr _ulwDc;
+        private IntPtr _frameDib;
+        private IntPtr _frameDibOld;
+        private IntPtr _frameDibBits;
+        private int _frameDibW, _frameDibH;
         private Bitmap _glassBmp;
+        private Bitmap _overlayBmp;
+        private Graphics _overlayG;
+        private byte[] _overlayBuf;
+        private byte[] _shadowBuf;
+        private Bitmap _shadowBmp;
+        private Bitmap _frameBmp;
+        private Graphics _frameG;
+        private bool _overlayDirty = true;
+        private int _shadowW, _shadowH;
+        private float _shadowRad = -1f;
+        private bool _refractBusy;
         private byte[] _refractBg;
-        private byte[] _refractPrevBg;
         private int _refractBgW, _refractBgH;
         private int _refractPad;
         private byte[] _halfSrc, _halfTmp, _halfDst;
@@ -1553,27 +1604,121 @@ namespace DeskPulse
             catch { }
         }
 
+        private void ReleaseCaptureDib()
+        {
+            if (_capDc != IntPtr.Zero)
+            {
+                if (_capDibOld != IntPtr.Zero) { Native.SelectObject(_capDc, _capDibOld); _capDibOld = IntPtr.Zero; }
+                if (_capDib != IntPtr.Zero) { Native.DeleteObject(_capDib); _capDib = IntPtr.Zero; }
+                Native.DeleteDC(_capDc);
+                _capDc = IntPtr.Zero;
+            }
+            _capDibBits = IntPtr.Zero;
+            _capDibW = 0; _capDibH = 0;
+        }
+
+        private bool EnsureCaptureDib(int cw, int ch)
+        {
+            if (_screenDc == IntPtr.Zero) _screenDc = Native.GetDC(IntPtr.Zero);
+            if (_capDc != IntPtr.Zero && _capDibW == cw && _capDibH == ch) return true;
+            ReleaseCaptureDib();
+            if (_screenDc == IntPtr.Zero) return false;
+            _capDc = Native.CreateCompatibleDC(_screenDc);
+            if (_capDc == IntPtr.Zero) return false;
+            var bi = new Native.BITMAPINFO();
+            bi.bmiHeader.biSize = (uint)Marshal.SizeOf(typeof(Native.BITMAPINFOHEADER));
+            bi.bmiHeader.biWidth = cw;
+            bi.bmiHeader.biHeight = -ch; // top-down DIB matches our row order!
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            bi.bmiHeader.biCompression = Native.BI_RGB;
+            _capDib = Native.CreateDIBSection(_capDc, ref bi, Native.DIB_RGB_COLORS, out _capDibBits, IntPtr.Zero, 0);
+            if (_capDib == IntPtr.Zero || _capDibBits == IntPtr.Zero)
+            {
+                ReleaseCaptureDib();
+                return false;
+            }
+            _capDibOld = Native.SelectObject(_capDc, _capDib);
+            _capDibW = cw; _capDibH = ch;
+            return true;
+        }
+
+        private void ReleaseFrameDib()
+        {
+            if (_ulwDc != IntPtr.Zero)
+            {
+                if (_frameDibOld != IntPtr.Zero) { Native.SelectObject(_ulwDc, _frameDibOld); _frameDibOld = IntPtr.Zero; }
+                if (_frameDib != IntPtr.Zero) { Native.DeleteObject(_frameDib); _frameDib = IntPtr.Zero; }
+                Native.DeleteDC(_ulwDc);
+                _ulwDc = IntPtr.Zero;
+            }
+            _frameDibBits = IntPtr.Zero;
+            _frameDibW = 0; _frameDibH = 0;
+        }
+
+        private bool EnsureFrameDib(int w, int h)
+        {
+            if (_screenDc == IntPtr.Zero) _screenDc = Native.GetDC(IntPtr.Zero);
+            if (_ulwDc != IntPtr.Zero && _frameDibW == w && _frameDibH == h) return true;
+            ReleaseFrameDib();
+            if (_screenDc == IntPtr.Zero) return false;
+            _ulwDc = Native.CreateCompatibleDC(_screenDc);
+            if (_ulwDc == IntPtr.Zero) return false;
+            var bi = new Native.BITMAPINFO();
+            bi.bmiHeader.biSize = (uint)Marshal.SizeOf(typeof(Native.BITMAPINFOHEADER));
+            bi.bmiHeader.biWidth = w;
+            bi.bmiHeader.biHeight = -h;
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            bi.bmiHeader.biCompression = Native.BI_RGB;
+            _frameDib = Native.CreateDIBSection(_ulwDc, ref bi, Native.DIB_RGB_COLORS, out _frameDibBits, IntPtr.Zero, 0);
+            if (_frameDib == IntPtr.Zero || _frameDibBits == IntPtr.Zero)
+            {
+                ReleaseFrameDib();
+                return false;
+            }
+            _frameDibOld = Native.SelectObject(_ulwDc, _frameDib);
+            _frameDibW = w; _frameDibH = h;
+            return true;
+        }
+
         protected override void Dispose(bool disposing)
         {
             if (disposing)
             {
-                if (_capG != null) { _capG.Dispose(); _capG = null; }
-                if (_capBmp != null) { _capBmp.Dispose(); _capBmp = null; }
+                ReleaseCaptureDib();
+                ReleaseFrameDib();
+                if (_screenDc != IntPtr.Zero) { Native.ReleaseDC(IntPtr.Zero, _screenDc); _screenDc = IntPtr.Zero; }
                 if (_glassBmp != null) { _glassBmp.Dispose(); _glassBmp = null; }
+                if (_overlayG != null) { _overlayG.Dispose(); _overlayG = null; }
+                if (_overlayBmp != null) { _overlayBmp.Dispose(); _overlayBmp = null; }
+                if (_shadowBmp != null) { _shadowBmp.Dispose(); _shadowBmp = null; }
+                if (_frameG != null) { _frameG.Dispose(); _frameG = null; }
+                if (_frameBmp != null) { _frameBmp.Dispose(); _frameBmp = null; }
             }
             base.Dispose(disposing);
         }
 
         // Returns true if backdrop pixels actually changed (skips redundant render on static desktop!)
+        // Uses cached foreground _overlayBmp so live background frames skip ALL GDI+ text/icon/sparkline redraws!
         public bool RefreshRefractLive()
         {
+            if (_refractBusy) return false;
             if (!IsHandleCreated || !Visible || _mgr.Config.Theme != "refract" || _mgr.Config.Borderless) return false;
             if (!_wdaActive) SyncCaptureAffinity();
             if (!_wdaActive) return false;
             if (_dragging || _resizing) return false; // mousemove handles live capture during drag/resize
-            if (!CaptureRefractBackdrop(false)) return false;
-            RenderLayered();
-            return true;
+
+            _refractBusy = true;
+            try
+            {
+                bool prevLight = _bgIsLight;
+                if (!CaptureRefractBackdrop(false)) return false;
+                bool contrastFlipped = (_mgr.Config.AutoContrastText && prevLight != _bgIsLight);
+                RenderLayered(contrastFlipped || _overlayDirty);
+                return true;
+            }
+            finally { _refractBusy = false; }
         }
 
         private bool CaptureRefractBackdrop(bool force)
@@ -1581,7 +1726,7 @@ namespace DeskPulse
             if (!IsHandleCreated || !Visible) return false;
             if (!_wdaActive) return false;
             var now = DateTime.UtcNow;
-            if (!force && (now - _lastRefractCap).TotalMilliseconds < 28) return false;
+            if (!force && (now - _lastRefractCap).TotalMilliseconds < 12) return false;
             _lastRefractCap = now;
 
             try
@@ -1595,25 +1740,14 @@ namespace DeskPulse
                 int cw = ex - sx, ch = ey - sy;
                 if (cw < 16 || ch < 16) return false;
 
-                // Reuse capture Bitmap & Graphics (zero per-frame allocations!)
-                if (_capBmp == null || _capBmp.Width != cw || _capBmp.Height != ch)
-                {
-                    if (_capG != null) { _capG.Dispose(); _capG = null; }
-                    if (_capBmp != null) { _capBmp.Dispose(); _capBmp = null; }
-                    _capBmp = new Bitmap(cw, ch, PixelFormat.Format32bppArgb);
-                    _capG = Graphics.FromImage(_capBmp);
-                }
+                if (!EnsureCaptureDib(cw, ch)) return false;
+                // Direct native GDI BitBlt into persistent top-down DIBSection (zero LockBits / Graphics wrapper!)
+                if (!Native.BitBlt(_capDc, 0, 0, cw, ch, _screenDc, sx, sy, Native.SRCCOPY)) return false;
 
-                _capG.CopyFromScreen(sx, sy, 0, 0, new Size(cw, ch), CopyPixelOperation.SourceCopy);
-
-                var bd = _capBmp.LockBits(new Rectangle(0, 0, cw, ch), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-                int len = Math.Abs(bd.Stride) * ch;
+                int stride = cw * 4;
+                int len = stride * ch;
                 if (_refractBg == null || _refractBg.Length != len) _refractBg = new byte[len];
-                if (_refractPrevBg == null || _refractPrevBg.Length != len) _refractPrevBg = new byte[len];
-                // Keep quick check copy
-                var swap = _refractPrevBg; _refractPrevBg = _refractBg; _refractBg = swap;
-                Marshal.Copy(bd.Scan0, _refractBg, 0, len);
-                _capBmp.UnlockBits(bd);
+                Marshal.Copy(_capDibBits, _refractBg, 0, len);
 
                 bool sizeChanged = (cw != _refractBgW || ch != _refractBgH);
                 _refractBgW = cw;
@@ -1622,7 +1756,6 @@ namespace DeskPulse
 
                 // Fast sparse fingerprint hash (64 points) — skip full blur/shader/ULW if background is static!
                 long hash = 17;
-                int stride = cw * 4;
                 int stepX = Math.Max(4, cw / 8);
                 int stepY = Math.Max(4, ch / 8);
                 for (int y = stepY / 2; y < ch; y += stepY)
@@ -1797,6 +1930,7 @@ namespace DeskPulse
 
             int r = Math.Max(1, radius);
             int div = r * 2 + 1;
+            int invDiv = (65536 + div / 2) / div; // fixed-point reciprocal (avoids integer division inside inner loop!)
             int passes = radius >= 3 ? 2 : 1;
             byte[] input = _halfSrc;
             for (int p = 0; p < passes; p++)
@@ -1808,18 +1942,21 @@ namespace DeskPulse
                     int sumB = 0, sumG = 0, sumR = 0;
                     for (int k = -r; k <= r; k++)
                     {
-                        int cx = Math.Max(0, Math.Min(hw - 1, k));
+                        int cx = k < 0 ? 0 : (k >= hw ? hw - 1 : k);
                         int idx = row + cx * 4;
                         sumB += input[idx]; sumG += input[idx + 1]; sumR += input[idx + 2];
                     }
+                    int xEndFast = hw - r - 1;
                     for (int x = 0; x < hw; x++)
                     {
                         int o = row + x * 4;
-                        _halfTmp[o] = (byte)(sumB / div);
-                        _halfTmp[o + 1] = (byte)(sumG / div);
-                        _halfTmp[o + 2] = (byte)(sumR / div);
-                        int iAdd = row + Math.Min(hw - 1, x + r + 1) * 4;
-                        int iSub = row + Math.Max(0, x - r) * 4;
+                        _halfTmp[o] = (byte)((sumB * invDiv) >> 16);
+                        _halfTmp[o + 1] = (byte)((sumG * invDiv) >> 16);
+                        _halfTmp[o + 2] = (byte)((sumR * invDiv) >> 16);
+                        int ax = (x >= r && x < xEndFast) ? (x + r + 1) : Math.Min(hw - 1, x + r + 1);
+                        int sx = (x >= r && x < xEndFast) ? (x - r) : Math.Max(0, x - r);
+                        int iAdd = row + ax * 4;
+                        int iSub = row + sx * 4;
                         sumB += input[iAdd] - input[iSub];
                         sumG += input[iAdd + 1] - input[iSub + 1];
                         sumR += input[iAdd + 2] - input[iSub + 2];
@@ -1832,16 +1969,16 @@ namespace DeskPulse
                     int sumB = 0, sumG = 0, sumR = 0;
                     for (int k = -r; k <= r; k++)
                     {
-                        int cy = Math.Max(0, Math.Min(hh - 1, k));
+                        int cy = k < 0 ? 0 : (k >= hh ? hh - 1 : k);
                         int idx = cy * dstStride + col;
                         sumB += _halfTmp[idx]; sumG += _halfTmp[idx + 1]; sumR += _halfTmp[idx + 2];
                     }
                     for (int y = 0; y < hh; y++)
                     {
                         int o = y * dstStride + col;
-                        _halfDst[o] = (byte)(sumB / div);
-                        _halfDst[o + 1] = (byte)(sumG / div);
-                        _halfDst[o + 2] = (byte)(sumR / div);
+                        _halfDst[o] = (byte)((sumB * invDiv) >> 16);
+                        _halfDst[o + 1] = (byte)((sumG * invDiv) >> 16);
+                        _halfDst[o + 2] = (byte)((sumR * invDiv) >> 16);
                         int iAdd = Math.Min(hh - 1, y + r + 1) * dstStride + col;
                         int iSub = Math.Max(0, y - r) * dstStride + col;
                         sumB += _halfTmp[iAdd] - _halfTmp[iSub];
@@ -1894,8 +2031,10 @@ namespace DeskPulse
             }
 
             int outLen = outW * outH * 4;
-            if (_outBuf == null || _outBuf.Length != outLen) _outBuf = new byte[outLen];
-            Array.Clear(_outBuf, 0, outLen);
+            if (_outBuf == null || _outBuf.Length != outLen)
+            {
+                _outBuf = new byte[outLen];
+            }
 
             bool boostWhite = cfg.GlassBoostWhite;
             int veilA = (int)Math.Max(0, Math.Min(140, Math.Round(cfg.Opacity * 92)));
@@ -2685,7 +2824,7 @@ namespace DeskPulse
                 _mgr.Config.PanelX = nx;
                 _mgr.Config.PanelY = ny;
                 _mgr.Config.HasPanelPos = true;
-                if (_mgr.Config.Theme == "refract") { CaptureRefractBackdrop(false); RenderLayered(); }
+                if (_mgr.Config.Theme == "refract") { CaptureRefractBackdrop(false); RenderLayered(changed); }
                 else if (_mgr.Config.AutoContrastText) SampleBackdropColor(false);
                 if (changed && _mgr.Config.Theme != "refract") RenderLayered();
                 return;
@@ -2932,34 +3071,297 @@ namespace DeskPulse
             }
         }
 
-        // ---- True Per-Pixel Alpha Layered Rendering ----
+        // ---- True Per-Pixel Alpha Layered Rendering (with two-layer foreground cache for refract mode!) ----
+        private void EnsureFrameBuffers(int w, int h)
+        {
+            if (_frameBmp == null || _frameBmp.Width != w || _frameBmp.Height != h)
+            {
+                if (_frameG != null) { _frameG.Dispose(); _frameG = null; }
+                if (_frameBmp != null) { _frameBmp.Dispose(); _frameBmp = null; }
+                _frameBmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+                _frameG = Graphics.FromImage(_frameBmp);
+                _frameG.SmoothingMode = SmoothingMode.AntiAlias;
+                _frameG.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                _frameG.CompositingQuality = CompositingQuality.HighQuality;
+                _frameG.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                _overlayDirty = true;
+            }
+        }
+
+        private void EnsureOverlayBuffer(int w, int h)
+        {
+            if (_overlayBmp == null || _overlayBmp.Width != w || _overlayBmp.Height != h)
+            {
+                if (_overlayG != null) { _overlayG.Dispose(); _overlayG = null; }
+                if (_overlayBmp != null) { _overlayBmp.Dispose(); _overlayBmp = null; }
+                _overlayBmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+                _overlayG = Graphics.FromImage(_overlayBmp);
+                _overlayG.SmoothingMode = SmoothingMode.AntiAlias;
+                _overlayG.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                _overlayG.CompositingQuality = CompositingQuality.HighQuality;
+                _overlayG.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                _overlayDirty = true;
+            }
+        }
+
+        // Zero-GDI+ fused refract + shadow + cached foreground composite directly into _outBuf!
+        private void ComposeRefractToBuf(int outW, int outH, RectangleF card, float rad, AppConfig cfg)
+        {
+            if (_refractBg == null || _refractBgW < 16 || _refractBgH < 16) return;
+            EnsureRefractLut(outW, outH, card, rad, cfg.GlassRefraction, cfg.GlassChroma);
+
+            byte[] src; int srcW, srcH; float scale;
+            if (cfg.GlassBlur > 0)
+            {
+                int blurHalfR = Math.Max(1, (cfg.GlassBlur + 1) / 2);
+                src = BoxBlurHalf(_refractBg, _refractBgW, _refractBgH, blurHalfR, out srcW, out srcH);
+                scale = 0.5f;
+            }
+            else
+            {
+                src = _refractBg; srcW = _refractBgW; srcH = _refractBgH; scale = 1f;
+            }
+
+            int outLen = outW * outH * 4;
+            if (_outBuf == null || _outBuf.Length != outLen) _outBuf = new byte[outLen];
+
+            bool boostWhite = cfg.GlassBoostWhite;
+            int veilA = (int)Math.Max(0, Math.Min(140, Math.Round(cfg.Opacity * 92)));
+            int invVeilA = 256 - veilA;
+            int veilR = (_bgIsLight && cfg.AutoContrastText) ? 248 : 12;
+            int veilG = (_bgIsLight && cfg.AutoContrastText) ? 250 : 18;
+            int veilB = (_bgIsLight && cfg.AutoContrastText) ? 255 : 32;
+            int offX = Math.Max(0, Math.Min(_refractBgW - outW, _refractPad));
+            int offY = Math.Max(0, Math.Min(_refractBgH - outH, _refractPad));
+            int srcStride = srcW * 4;
+            bool hasSh = (_shadowBuf != null && _shadowBuf.Length == outLen);
+            bool hasOv = (_overlayBuf != null && _overlayBuf.Length == outLen);
+
+            for (int y = 0; y < outH; y++)
+            {
+                int rowLut = y * outW;
+                int rowOut = rowLut * 4;
+                int srcRowBase = Math.Min(srcH - 1, (int)((y + offY) * scale)) * srcStride;
+                float syBase = (y + offY) * scale;
+
+                for (int x = 0; x < outW; x++)
+                {
+                    int li = rowLut + x;
+                    int o = rowOut + x * 4;
+                    byte flag = _lutFlags[li];
+                    int db = 0, dg = 0, dr = 0, da = 0;
+
+                    if (flag == 0)
+                    {
+                        if (hasSh) { db = _shadowBuf[o]; dg = _shadowBuf[o + 1]; dr = _shadowBuf[o + 2]; da = _shadowBuf[o + 3]; }
+                    }
+                    else
+                    {
+                        int rr, gg, bb;
+                        if (flag == 1)
+                        {
+                            int sxI = Math.Min(srcW - 1, (int)((x + offX) * scale));
+                            int si = srcRowBase + sxI * 4;
+                            bb = src[si]; gg = src[si + 1]; rr = src[si + 2];
+                        }
+                        else
+                        {
+                            float sxBase = (x + offX) * scale;
+                            if (flag == 3)
+                            {
+                                int dummy;
+                                SampleBilinearFast(src, srcW, srcH, sxBase + _lutRdx[li] * scale, syBase + _lutRdy[li] * scale, out rr, out dummy, out dummy);
+                                SampleBilinearFast(src, srcW, srcH, sxBase + _lutOx[li] * scale, syBase + _lutOy[li] * scale, out dummy, out gg, out dummy);
+                                SampleBilinearFast(src, srcW, srcH, sxBase + _lutBdx[li] * scale, syBase + _lutBdy[li] * scale, out dummy, out dummy, out bb);
+                            }
+                            else
+                            {
+                                SampleBilinearFast(src, srcW, srcH, sxBase + _lutOx[li] * scale, syBase + _lutOy[li] * scale, out rr, out gg, out bb);
+                            }
+                        }
+
+                        if (boostWhite)
+                        {
+                            rr = (rr * 286 >> 8) + 16;
+                            gg = (gg * 286 >> 8) + 16;
+                            bb = (bb * 288 >> 8) + 18;
+                        }
+
+                        rr = (rr * invVeilA + veilR * veilA) >> 8;
+                        gg = (gg * invVeilA + veilG * veilA) >> 8;
+                        bb = (bb * invVeilA + veilB * veilA) >> 8;
+
+                        if (flag != 1)
+                        {
+                            int spAdd = _lutSpec[li];
+                            if (spAdd > 0) { rr += spAdd; gg += spAdd; bb += spAdd; }
+                            int ed = _lutEdgeDark[li];
+                            if (ed > 0)
+                            {
+                                int keep = 256 - ed;
+                                rr = (rr * keep) >> 8;
+                                gg = (gg * keep) >> 8;
+                                bb = (bb * keep) >> 8;
+                            }
+                        }
+
+                        if (rr > 255) rr = 255; else if (rr < 0) rr = 0;
+                        if (gg > 255) gg = 255; else if (gg < 0) gg = 0;
+                        if (bb > 255) bb = 255; else if (bb < 0) bb = 0;
+
+                        int a = _lutAlpha[li];
+                        if (a == 255)
+                        {
+                            db = bb; dg = gg; dr = rr; da = 255;
+                        }
+                        else
+                        {
+                            int pm = a + 1;
+                            db = (bb * pm) >> 8;
+                            dg = (gg * pm) >> 8;
+                            dr = (rr * pm) >> 8;
+                            da = a;
+                            if (hasSh)
+                            {
+                                int sa = _shadowBuf[o + 3];
+                                if (sa > 0)
+                                {
+                                    int invA = 256 - a;
+                                    db += (_shadowBuf[o] * invA) >> 8;
+                                    dg += (_shadowBuf[o + 1] * invA) >> 8;
+                                    dr += (_shadowBuf[o + 2] * invA) >> 8;
+                                    da += (sa * invA) >> 8;
+                                }
+                            }
+                        }
+                    }
+
+                    // Porter-Duff SrcOver blend cached foreground overlay pixel directly (zero GDI+ DrawImage!)
+                    if (hasOv)
+                    {
+                        int oa = _overlayBuf[o + 3];
+                        if (oa == 255)
+                        {
+                            db = _overlayBuf[o]; dg = _overlayBuf[o + 1]; dr = _overlayBuf[o + 2]; da = 255;
+                        }
+                        else if (oa > 0)
+                        {
+                            int invOa = 256 - oa;
+                            db = _overlayBuf[o] + ((db * invOa) >> 8);
+                            dg = _overlayBuf[o + 1] + ((dg * invOa) >> 8);
+                            dr = _overlayBuf[o + 2] + ((dr * invOa) >> 8);
+                            da = oa + ((da * invOa) >> 8);
+                            if (db > 255) db = 255;
+                            if (dg > 255) dg = 255;
+                            if (dr > 255) dr = 255;
+                            if (da > 255) da = 255;
+                        }
+                    }
+
+                    _outBuf[o] = (byte)db;
+                    _outBuf[o + 1] = (byte)dg;
+                    _outBuf[o + 2] = (byte)dr;
+                    _outBuf[o + 3] = (byte)da;
+                }
+            }
+        }
+
+        private void EnsureShadowBuffer(int w, int h, RectangleF card, float rad)
+        {
+            if (_shadowBmp != null && _shadowW == w && _shadowH == h && Math.Abs(_shadowRad - rad) < 0.1f) return;
+            if (_shadowBmp != null) { _shadowBmp.Dispose(); _shadowBmp = null; }
+            _shadowBmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+            using (var sg = Graphics.FromImage(_shadowBmp))
+            {
+                sg.SmoothingMode = SmoothingMode.AntiAlias;
+                sg.Clear(Color.Transparent);
+                var shRect = new RectangleF(card.X, card.Y + 3f, card.Width, card.Height);
+                using (var sp = Gfx.RoundRect(shRect, rad + 1f))
+                using (var sb = new SolidBrush(Color.FromArgb(62, 0, 0, 0)))
+                    sg.FillPath(sb, sp);
+            }
+            int len = w * h * 4;
+            if (_shadowBuf == null || _shadowBuf.Length != len) _shadowBuf = new byte[len];
+            var bd = _shadowBmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+            Marshal.Copy(bd.Scan0, _shadowBuf, 0, len);
+            _shadowBmp.UnlockBits(bd);
+            _shadowW = w; _shadowH = h; _shadowRad = rad;
+        }
+
         public void RenderLayered()
         {
+            RenderLayered(true);
+        }
+
+        public void RenderLayered(bool rebuildOverlay)
+        {
             if (!IsHandleCreated || Width <= 0 || Height <= 0) return;
-            using (var bmp = new Bitmap(Width, Height, PixelFormat.Format32bppPArgb))
+            var cfg = _mgr.Config;
+            int w = Width, h = Height;
+
+            if (cfg.Theme == "refract" && !cfg.Borderless)
             {
-                using (var g = Graphics.FromImage(bmp))
+                var card = CardRect;
+                float r = Math.Min(Math.Max(cfg.CardRadius, 22f), Math.Min(card.Width, card.Height) / 3.0f);
+                EnsureShadowBuffer(w, h, card, r);
+                EnsureOverlayBuffer(w, h);
+
+                if (rebuildOverlay || _overlayDirty)
                 {
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                    g.CompositingQuality = CompositingQuality.HighQuality;
-                    g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                    g.Clear(Color.Transparent);
-                    DrawPanel(g);
+                    _overlayG.CompositingMode = CompositingMode.SourceCopy;
+                    _overlayG.Clear(Color.Transparent);
+                    _overlayG.CompositingMode = CompositingMode.SourceOver;
+                    DrawPanel(_overlayG, true);
+                    int ovLen = w * h * 4;
+                    if (_overlayBuf == null || _overlayBuf.Length != ovLen) _overlayBuf = new byte[ovLen];
+                    var obd = _overlayBmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+                    Marshal.Copy(obd.Scan0, _overlayBuf, 0, ovLen);
+                    _overlayBmp.UnlockBits(obd);
+                    _overlayDirty = false;
                 }
-                PushBitmap(bmp);
+
+                // Ultra-fast zero-GDI+ path: single fused buffer pass -> direct DIBSection -> UpdateLayeredWindow!
+                if (_refractBg != null && _refractBgW >= 16 && _refractBgH >= 16 && EnsureFrameDib(w, h))
+                {
+                    ComposeRefractToBuf(w, h, card, r, cfg);
+                    Marshal.Copy(_outBuf, 0, _frameDibBits, w * h * 4);
+                    PushFrameDib(w, h);
+                    return;
+                }
             }
+
+            EnsureFrameBuffers(w, h);
+            _frameG.CompositingMode = CompositingMode.SourceCopy;
+            _frameG.Clear(Color.Transparent);
+            _frameG.CompositingMode = CompositingMode.SourceOver;
+            DrawPanel(_frameG, false);
+            PushBitmap(_frameBmp);
+        }
+
+        private void PushFrameDib(int w, int h)
+        {
+            if (_screenDc == IntPtr.Zero || _ulwDc == IntPtr.Zero) return;
+            var size = new Native.SIZE(w, h);
+            var src = new Native.POINT(0, 0);
+            var dst = new Native.POINT(Left, Top);
+            var blend = new Native.BLENDFUNCTION
+            {
+                BlendOp = Native.AC_SRC_OVER,
+                SourceConstantAlpha = 255,
+                AlphaFormat = Native.AC_SRC_ALPHA
+            };
+            Native.UpdateLayeredWindow(Handle, _screenDc, ref dst, ref size, _ulwDc, ref src, 0, ref blend, Native.ULW_ALPHA);
         }
 
         private void PushBitmap(Bitmap bmp)
         {
-            IntPtr screenDc = IntPtr.Zero, memDc = IntPtr.Zero, hBmp = IntPtr.Zero, oldBmp = IntPtr.Zero;
+            IntPtr hBmp = IntPtr.Zero, oldBmp = IntPtr.Zero, tmpDc = IntPtr.Zero;
             try
             {
-                screenDc = Native.GetDC(IntPtr.Zero);
-                memDc = Native.CreateCompatibleDC(screenDc);
+                if (_screenDc == IntPtr.Zero) _screenDc = Native.GetDC(IntPtr.Zero);
+                tmpDc = Native.CreateCompatibleDC(_screenDc);
                 hBmp = bmp.GetHbitmap(Color.FromArgb(0));
-                oldBmp = Native.SelectObject(memDc, hBmp);
+                oldBmp = Native.SelectObject(tmpDc, hBmp);
                 var size = new Native.SIZE(bmp.Width, bmp.Height);
                 var src = new Native.POINT(0, 0);
                 var dst = new Native.POINT(Left, Top);
@@ -2969,18 +3371,22 @@ namespace DeskPulse
                     SourceConstantAlpha = 255,
                     AlphaFormat = Native.AC_SRC_ALPHA
                 };
-                Native.UpdateLayeredWindow(Handle, screenDc, ref dst, ref size, memDc, ref src, 0, ref blend, Native.ULW_ALPHA);
+                Native.UpdateLayeredWindow(Handle, _screenDc, ref dst, ref size, tmpDc, ref src, 0, ref blend, Native.ULW_ALPHA);
             }
             finally
             {
-                if (oldBmp != IntPtr.Zero) Native.SelectObject(memDc, oldBmp);
+                if (oldBmp != IntPtr.Zero) Native.SelectObject(tmpDc, oldBmp);
                 if (hBmp != IntPtr.Zero) Native.DeleteObject(hBmp);
-                if (memDc != IntPtr.Zero) Native.DeleteDC(memDc);
-                if (screenDc != IntPtr.Zero) Native.ReleaseDC(IntPtr.Zero, screenDc);
+                if (tmpDc != IntPtr.Zero) Native.DeleteDC(tmpDc);
             }
         }
 
         private void DrawPanel(Graphics g)
+        {
+            DrawPanel(g, false);
+        }
+
+        private void DrawPanel(Graphics g, bool overlayOnly)
         {
             var cfg = _mgr.Config;
             bool isLiquid = cfg.Theme == "liquid27";
@@ -3001,13 +3407,16 @@ namespace DeskPulse
             // ---- Unified Card Shell (GlassExplorer real-time refraction mode!) ----
             if (isRefract && !borderless)
             {
-                // Soft outer drop shadow beneath the glass slab
-                var shRect = new RectangleF(card.X, card.Y + 3f, card.Width, card.Height);
-                using (var sp = Gfx.RoundRect(shRect, r + 1f))
-                using (var sb = new SolidBrush(Color.FromArgb(62, 0, 0, 0)))
-                    g.FillPath(sb, sp);
+                if (!overlayOnly)
+                {
+                    // Soft outer drop shadow beneath the glass slab
+                    var shRect = new RectangleF(card.X, card.Y + 3f, card.Width, card.Height);
+                    using (var sp = Gfx.RoundRect(shRect, r + 1f))
+                    using (var sb = new SolidBrush(Color.FromArgb(62, 0, 0, 0)))
+                        g.FillPath(sb, sp);
 
-                RenderRefractCard(g, card, r, cfg, th);
+                    RenderRefractCard(g, card, r, cfg, th);
+                }
 
                 // Subtle snap guide border if snapping
                 if (_snapX || _snapY)
@@ -5596,8 +6005,8 @@ namespace DeskPulse
                     _animTimer.Stop();
             };
 
-            // Dedicated ~30 FPS live backdrop timer — active ONLY in "refract" theme (0% CPU on other themes!)
-            _refractTimer = new System.Windows.Forms.Timer { Interval = 33 };
+            // Dedicated ~60 FPS live backdrop timer — active ONLY in "refract" theme (0% CPU on other themes!)
+            _refractTimer = new System.Windows.Forms.Timer { Interval = 16 };
             _refractTimer.Tick += (s, e) => { _panel.RefreshRefractLive(); };
             if (Config.Theme == "refract") _refractTimer.Start();
 
