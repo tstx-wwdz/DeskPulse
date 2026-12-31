@@ -7,6 +7,7 @@ using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -65,6 +66,35 @@ namespace DeskPulse
         public bool HasPanelPos { get; set; }
         public List<string> Metrics { get; set; }
 
+        // Feature 1: Threshold Alerts
+        public bool AlertEnabled { get; set; }
+        public int AlertCpu { get; set; }
+        public int AlertRam { get; set; }
+        public int AlertGpuTemp { get; set; }
+        public int AlertDisk { get; set; }
+        public int AlertBattery { get; set; }
+        public int AlertCooldownMin { get; set; }
+        public int QuietStart { get; set; } // hour 0..23
+        public int QuietEnd { get; set; }   // hour 0..23 (QuietStart == QuietEnd means disabled)
+        public bool AlertFlash { get; set; }
+
+        // Feature 8: Edge Auto-Collapse
+        public bool EdgeCollapse { get; set; }
+        public int CollapseDelayMs { get; set; }
+
+        // Feature 2b: Hover History Chart Popup
+        public bool HoverChartEnabled { get; set; }
+        public int HoverChartDelayMs { get; set; }
+        public int HoverChartRangeMin { get; set; } // 1, 10, 60
+
+        // Feature 9: Global Hotkeys
+        public bool HotkeyEnabled { get; set; }
+
+        // Feature 16: Update Check
+        public bool AutoCheckUpdate { get; set; }
+        public string LastUpdateCheck { get; set; } // yyyy-MM-dd
+        public string SkipVersion { get; set; }
+
         // Legacy field kept in sync for compatibility
         public List<WidgetConfig> Widgets { get; set; }
 
@@ -94,6 +124,30 @@ namespace DeskPulse
             PanelWidth = 276;
             Metrics = new List<string>();
             Widgets = new List<WidgetConfig>();
+
+            AlertEnabled = false;
+            AlertCpu = 90;
+            AlertRam = 90;
+            AlertGpuTemp = 84;
+            AlertDisk = 92;
+            AlertBattery = 20;
+            AlertCooldownMin = 10;
+            QuietStart = 23;
+            QuietEnd = 8;
+            AlertFlash = true;
+
+            EdgeCollapse = false;
+            CollapseDelayMs = 600;
+
+            HoverChartEnabled = true;
+            HoverChartDelayMs = 400;
+            HoverChartRangeMin = 10;
+
+            HotkeyEnabled = true;
+
+            AutoCheckUpdate = true;
+            LastUpdateCheck = "";
+            SkipVersion = "";
         }
 
         public void Normalize()
@@ -117,6 +171,30 @@ namespace DeskPulse
             FontScale = Math.Max(80, Math.Min(160, FontScale));
             if (Widgets == null) Widgets = new List<WidgetConfig>();
             if (Metrics == null) Metrics = new List<string>();
+
+            // Normalize new feature settings safely for older layout.json files
+            if (AlertCpu <= 0) AlertCpu = 90;
+            AlertCpu = Math.Max(50, Math.Min(100, AlertCpu));
+            if (AlertRam <= 0) AlertRam = 90;
+            AlertRam = Math.Max(50, Math.Min(100, AlertRam));
+            if (AlertGpuTemp <= 0) AlertGpuTemp = 84;
+            AlertGpuTemp = Math.Max(50, Math.Min(105, AlertGpuTemp));
+            if (AlertDisk <= 0) AlertDisk = 92;
+            AlertDisk = Math.Max(60, Math.Min(99, AlertDisk));
+            if (AlertBattery <= 0) AlertBattery = 20;
+            AlertBattery = Math.Max(5, Math.Min(50, AlertBattery));
+            if (AlertCooldownMin <= 0) AlertCooldownMin = 10;
+            AlertCooldownMin = Math.Max(1, Math.Min(120, AlertCooldownMin));
+            QuietStart = Math.Max(0, Math.Min(23, QuietStart));
+            QuietEnd = Math.Max(0, Math.Min(23, QuietEnd));
+            if (CollapseDelayMs <= 0) CollapseDelayMs = 600;
+            CollapseDelayMs = Math.Max(200, Math.Min(3000, CollapseDelayMs));
+            if (HoverChartDelayMs <= 0) HoverChartDelayMs = 400;
+            HoverChartDelayMs = Math.Max(150, Math.Min(1200, HoverChartDelayMs));
+            if (HoverChartRangeMin != 1 && HoverChartRangeMin != 10 && HoverChartRangeMin != 60)
+                HoverChartRangeMin = 10;
+            if (LastUpdateCheck == null) LastUpdateCheck = "";
+            if (SkipVersion == null) SkipVersion = "";
 
             // Build valid metric whitelist from MetricCatalog
             var validMetrics = new HashSet<string>();
@@ -384,6 +462,8 @@ namespace DeskPulse
         public const int WS_EX_TOOLWINDOW = 0x00000080;
         public const int WS_EX_LAYERED = 0x00080000;
         public const int WS_EX_TRANSPARENT = 0x00000020;
+        public const int WS_EX_NOACTIVATE = 0x08000000;
+        public const int SW_SHOWNOACTIVATE = 4;
         public const int ULW_ALPHA = 0x00000002;
         public const byte AC_SRC_OVER = 0x00;
         public const byte AC_SRC_ALPHA = 0x01;
@@ -393,8 +473,15 @@ namespace DeskPulse
         public const int DWMWCP_ROUND = 2;
         public const uint WDA_NONE = 0x00000000;
         public const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
+        public const int WM_HOTKEY = 0x0312;
+        public const uint MOD_ALT = 0x0001;
+        public const uint MOD_CONTROL = 0x0002;
+        public const uint MOD_NOREPEAT = 0x4000;
 
         [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+        [DllImport("user32.dll", SetLastError = true)] public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+        [DllImport("user32.dll", SetLastError = true)] public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+        [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
         [DllImport("user32.dll", SetLastError = true)] public static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint dwAffinity);
         [DllImport("user32.dll", SetLastError = true)] public static extern bool DestroyIcon(IntPtr hIcon);
         [DllImport("user32.dll")] public static extern bool SystemParametersInfo(int uiAction, int uiParam, ref bool pvParam, int fWinIni);
@@ -409,6 +496,7 @@ namespace DeskPulse
         [DllImport("gdi32.dll", ExactSpelling = true, SetLastError = true)] public static extern IntPtr SelectObject(IntPtr hDC, IntPtr hObject);
         [DllImport("gdi32.dll", ExactSpelling = true, SetLastError = true)] public static extern bool DeleteObject(IntPtr hObject);
         [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+        [DllImport("dwmapi.dll")] public static extern int DwmFlush();
         [DllImport("dwmapi.dll")] public static extern int DwmGetCompositionTimingInfo(IntPtr hwnd, ref DWM_TIMING_INFO pTimingInfo);
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
@@ -638,10 +726,80 @@ namespace DeskPulse
         public List<float> FpsHist = new List<float>();
     }
 
+    // =========================================================================
+    // Long-Term Timestamped Ring Buffer (1h+ history WITHOUT bloating Snapshot!)
+    // =========================================================================
+    public struct HistoryPoint
+    {
+        public long Sec;   // UTC seconds since Unix epoch (monotonic clock offset)
+        public float Val;
+        public HistoryPoint(long sec, float val) { Sec = sec; Val = val; }
+    }
+
+    public class MetricHistoryDump
+    {
+        public string Metric;
+        public bool IsDual;
+        public string Unit;
+        public string Label;
+        public string SecondaryLabel;
+        public float FixedMax; // >0 for %/fixed charts, 0 for auto-scale
+        public long NowSec;
+        public HistoryPoint[] Primary;
+        public HistoryPoint[] Secondary;
+    }
+
+    class HistoryRing
+    {
+        private readonly long[] _ts;
+        private readonly float[] _vals;
+        private readonly int _cap;
+        private int _head;
+        private int _count;
+
+        public HistoryRing(int capacity)
+        {
+            _cap = capacity;
+            _ts = new long[capacity];
+            _vals = new float[capacity];
+        }
+
+        public void Add(long sec, float val)
+        {
+            _ts[_head] = sec;
+            _vals[_head] = val;
+            _head = (_head + 1) % _cap;
+            if (_count < _cap) _count++;
+        }
+
+        public HistoryPoint[] DumpSince(long minSec)
+        {
+            if (_count == 0) return new HistoryPoint[0];
+            int start = (_count < _cap) ? 0 : _head;
+            int found = 0;
+            for (int i = 0; i < _count; i++)
+            {
+                int idx = (start + i) % _cap;
+                if (_ts[idx] >= minSec) { found = _count - i; start = idx; break; }
+            }
+            if (found == 0) return new HistoryPoint[0];
+            var res = new HistoryPoint[found];
+            for (int i = 0; i < found; i++)
+            {
+                int idx = (start + i) % _cap;
+                res[i] = new HistoryPoint(_ts[idx], _vals[idx]);
+            }
+            return res;
+        }
+    }
+
     class TelemetryService
     {
         public readonly TelemetrySnapshot Data = new TelemetrySnapshot();
         private readonly object _lock = new object();
+        private readonly Stopwatch _mono = Stopwatch.StartNew();
+        private const int LongHistCap = 3600; // 1h at 1s or ~1.2h at default 1.2s
+        private readonly Dictionary<string, HistoryRing> _longHist = new Dictionary<string, HistoryRing>();
         private long _prevIdle, _prevKernel, _prevUser;
         private bool _hasCpuPrev;
         private long _prevBytesRecv, _prevBytesSent;
@@ -940,6 +1098,15 @@ namespace DeskPulse
                 Push(Data.NetDownHist, (float)downKB);
                 Push(Data.NetUpHist, (float)upKB);
                 if (fpsActive && fps > 0) Push(Data.FpsHist, fps);
+
+                long nowSec = (long)_mono.Elapsed.TotalSeconds;
+                RecordLong("cpu", nowSec, cpu);
+                RecordLong("ram", nowSec, ramPct);
+                RecordLong("net_down", nowSec, (float)downKB);
+                RecordLong("net_up", nowSec, (float)upKB);
+                if (diskTotal > 0f) RecordLong("disk", nowSec, Math.Max(0f, Math.Min(100f, (1f - diskFree / diskTotal) * 100f)));
+                if (batPct >= 0 && batPct <= 100) RecordLong("battery", nowSec, batPct);
+                if (fpsActive && fps > 0f) RecordLong("fps", nowSec, fps);
             }
 
             _tick++;
@@ -1108,10 +1275,66 @@ namespace DeskPulse
                         Push(Data.GpuTempHist, temp);
                         Push(Data.GpuUsageHist, usage);
                         Push(Data.GpuPowerHist, power);
+                        long nowSec = (long)_mono.Elapsed.TotalSeconds;
+                        if (temp > 0f) RecordLong("gpu_temp", nowSec, temp);
+                        RecordLong("gpu_usage", nowSec, usage);
+                        if (power > 0f) RecordLong("gpu_power", nowSec, power);
+                        if (Data.VramTotalMB > 0) RecordLong("vram", nowSec, Math.Max(0f, Math.Min(100f, vUsed * 100f / Data.VramTotalMB)));
                     }
                 }
             }
             catch { }
+        }
+
+        private void RecordLong(string key, long sec, float val)
+        {
+            HistoryRing ring;
+            if (!_longHist.TryGetValue(key, out ring))
+            {
+                ring = new HistoryRing(LongHistCap);
+                _longHist[key] = ring;
+            }
+            ring.Add(sec, val);
+        }
+
+        public MetricHistoryDump GetHistory(string metric, int windowSeconds)
+        {
+            var dump = new MetricHistoryDump { Metric = metric, Label = MetricCatalog.Title(metric), SecondaryLabel = "" };
+            long nowSec = (long)_mono.Elapsed.TotalSeconds;
+            long minSec = Math.Max(0, nowSec - Math.Max(10, windowSeconds));
+            dump.NowSec = nowSec;
+
+            switch (metric)
+            {
+                case "cpu": dump.Unit = "%"; dump.FixedMax = 100f; dump.Label = "CPU 占用率"; break;
+                case "ram": dump.Unit = "%"; dump.FixedMax = 100f; dump.Label = "内存占用率"; break;
+                case "gpu_temp": dump.Unit = "°C"; dump.FixedMax = 100f; dump.Label = "GPU 温度"; break;
+                case "gpu_usage": dump.Unit = "%"; dump.FixedMax = 100f; dump.Label = "GPU 占用率"; break;
+                case "gpu_power": dump.Unit = "W"; dump.FixedMax = 0f; dump.Label = "GPU 功耗"; break;
+                case "vram": dump.Unit = "%"; dump.FixedMax = 100f; dump.Label = "显存 VRAM 占用率"; break;
+                case "disk": dump.Unit = "%"; dump.FixedMax = 100f; dump.Label = "系统盘 C: 已用比例"; break;
+                case "battery": dump.Unit = "%"; dump.FixedMax = 100f; dump.Label = "电池电量"; break;
+                case "net": dump.IsDual = true; dump.Unit = "KB/s"; dump.FixedMax = 0f; dump.Label = "↓ 下载"; dump.SecondaryLabel = "↑ 上传"; break;
+                case "fps": dump.Unit = "FPS"; dump.FixedMax = 0f; dump.Label = "FPS 帧率"; break;
+                default: dump.Unit = ""; dump.FixedMax = 100f; break;
+            }
+
+            lock (_lock)
+            {
+                if (metric == "net")
+                {
+                    HistoryRing rDown, rUp;
+                    dump.Primary = _longHist.TryGetValue("net_down", out rDown) ? rDown.DumpSince(minSec) : new HistoryPoint[0];
+                    dump.Secondary = _longHist.TryGetValue("net_up", out rUp) ? rUp.DumpSince(minSec) : new HistoryPoint[0];
+                }
+                else
+                {
+                    HistoryRing r;
+                    dump.Primary = _longHist.TryGetValue(metric, out r) ? r.DumpSince(minSec) : new HistoryPoint[0];
+                    dump.Secondary = new HistoryPoint[0];
+                }
+            }
+            return dump;
         }
     }
 
@@ -1358,6 +1581,7 @@ namespace DeskPulse
         public static readonly StringFormat FmtCenterNoWrap = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
         public static readonly StringFormat FmtCenterEllipsisNoWrap = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
         public static readonly StringFormat FmtFarCenter = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center };
+        public static readonly StringFormat FmtFarCenterNoWrap = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
         public static readonly StringFormat FmtFarBottomEllipsisNoWrap = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Far, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
 
         public static double LinearChannel(int c)
@@ -1563,6 +1787,10 @@ namespace DeskPulse
         private Bitmap _overlayBmp;
         private Graphics _overlayG;
         private byte[] _overlayBuf;
+        private int[] _ovIdx;
+        private byte[] _ovB, _ovG, _ovR, _ovA;
+        private int _ovCount;
+        private bool _ovUseSparse;
         private byte[] _shadowBuf;
         private Bitmap _shadowBmp;
         private Bitmap _frameBmp;
@@ -1573,16 +1801,51 @@ namespace DeskPulse
         private bool _refractBusy;
         private byte[] _refractBg;
         private int _refractBgW, _refractBgH;
-        private int _refractPad;
+        private int _refractPadX, _refractPadY;
         private byte[] _halfSrc, _halfTmp, _halfDst;
         private byte[] _outBuf;
         private DateTime _lastRefractCap = DateTime.MinValue;
+        private DateTime _lastContrastFlip = DateTime.MinValue;
         private bool _wdaActive;
         private long _lastBgHash;
+        private int[] _uiPrevSamples, _uiCurSamples;
+        private int _uiMotionFrames;
 
-        // Precomputed SDF bevel lookup table (rebuilt ONLY on resize/radius/refraction/chroma change)
-        private int _lutW, _lutH, _lutRefract = -1, _lutChroma = -1;
+        // Vsync-aligned (DwmFlush) background capture/compose worker + double buffer (eliminates tear & UI stall!)
+        private readonly object _composeLock = new object();
+        private readonly object _paramLock = new object();
+        private Thread _vsyncThread;
+        private volatile bool _vsyncStop;
+        private volatile bool _vsyncActive;
+        private volatile bool _vsyncFailed;
+        private int _presentPending;
+        private Action _presentAction;
+        private byte[] _frontOutBuf, _backOutBuf;
+        private int _frontW, _frontH;
+        // Latest live backdrop published by vsync worker so RenderLayered() NEVER composes stale _refractBg!
+        private byte[] _latestBg;
+        private int _latestBgW, _latestBgH, _latestPadX, _latestPadY;
+        private int _pLeft, _pTop, _pWidth, _pHeight, _pPad, _pBlur, _pRefract, _pChroma;
+        private bool _pBoostWhite, _pAutoContrast, _pIsLight;
+        private float _pLightBlend;
+        private double _pOpacity;
+        private float _pCardX, _pCardY, _pCardW, _pCardH, _pCardRad;
+        private int _pVsLeft, _pVsTop, _pVsRight, _pVsBottom;
+        private int _displayHz = 60;
+        private volatile bool _hasPendingBgFlip;
+        private Color _pendingAvgBg;
+        private bool _pendingBgIsLight;
+
+        // Precomputed 256-entry tone LUT (boostWhite + veil + clamp)
+        private byte[] _toneLutR, _toneLutG, _toneLutB;
+        private bool _toneInit;
+        private bool _toneBoost;
+        private int _toneVeilA, _toneVeilR, _toneVeilG, _toneVeilB;
+
+        // Precomputed SDF bevel lookup table (capacity-reused; rebuilt ONLY on resize/radius/refraction/chroma change)
+        private int _lutW, _lutH, _lutCap, _lutRefract = -1, _lutChroma = -1;
         private float _lutRad = -1f;
+        private int[] _rowIntStart, _rowIntEnd;
         private byte[] _lutFlags;   // 0=out, 1=flat center fast path, 2=bevel, 3=bevel+chroma
         private byte[] _lutAlpha;
         private float[] _lutOx, _lutOy;
@@ -1597,6 +1860,36 @@ namespace DeskPulse
         private bool _bgIsLight;
         private bool _hasSampledBg;
         private DateTime _lastBgSample = DateTime.MinValue;
+
+        // Feature 1: Threshold alert border pulse (3 crisp sine pulses then auto-stops)
+        private float _alertPulseTime; // seconds remaining (>0 means flashing)
+        private const float AlertPulseDuration = 1.8f;
+
+        // Feature 2: Click-to-open history chart candidate cell
+        private int _clickCandidateCell = -1;
+
+        // Feature 2b: Hover dwell / warm transition timer for non-activating HoverHistoryPopup
+        private System.Windows.Forms.Timer _hoverChartTimer;
+        private int _pendingHoverCell = -1;
+        private bool _hoverLeaving;
+        private DateTime _hoverTimerStart = DateTime.MinValue;
+        private int _hoverWaitMs = 400;
+
+        // Feature 9: Global hotkeys (Ctrl+Alt+D toggle visibility, Ctrl+Alt+T toggle click-through)
+        private const int HK_TOGGLE_VIS = 1;
+        private const int HK_TOGGLE_CLICK = 2;
+        private bool _hkVisOk, _hkClickOk, _hkWarned;
+
+        // Feature 8: Edge auto-collapse state machine (Config.PanelX/Y ALWAYS keeps expanded coords!)
+        private enum CollapseState { Expanded, WaitCollapse, Collapsing, Collapsed, WaitExpand, Expanding }
+        private enum CollapseEdge { None, Left, Right, Top, Bottom }
+        private CollapseState _colState = CollapseState.Expanded;
+        private CollapseEdge _colEdge = CollapseEdge.None;
+        private float _colProg; // 0 = expanded, 1 = collapsed
+        private int _expandedX, _expandedY;
+        private DateTime _colTimerStart = DateTime.MinValue;
+        private const int CollapseStripPx = ShadowMargin + 8; // 4px shadow margin + 8px solid hoverable grab strip!
+        private const float CollapseAnimSec = 0.20f;
 
         private const int ShadowMargin = 4;
         private const int GripHit = 22;
@@ -1621,9 +1914,390 @@ namespace DeskPulse
 
             SyncTargets(snap, true);
             RecalcLayoutSize(true);
-            Location = new Point(mgr.Config.PanelX, mgr.Config.PanelY);
+            _expandedX = mgr.Config.PanelX;
+            _expandedY = mgr.Config.PanelY;
+            Location = new Point(_expandedX, _expandedY);
             TopMost = mgr.Config.TopMost;
             ContextMenuStrip = mgr.BuildContextMenu();
+            _displayHz = Math.Max(30, Native.GetDisplayRefreshHz());
+            _presentAction = new Action(PresentLatestFrame);
+            _hoverChartTimer = new System.Windows.Forms.Timer { Interval = 25 };
+            _hoverChartTimer.Tick += (s, e) => TickHoverChartDwell();
+        }
+
+        private void ScheduleHoverChart(int cellIdx)
+        {
+            if (!_mgr.Config.HoverChartEnabled || _dragging || _resizing || _colState != CollapseState.Expanded || !Visible)
+            {
+                CancelHoverChart(true);
+                return;
+            }
+            if (cellIdx < 0 || cellIdx >= _mgr.Config.Metrics.Count || _mgr.Config.Metrics[cellIdx] == "clock")
+            {
+                if (_mgr.IsHoverChartVisible)
+                {
+                    _hoverLeaving = true;
+                    _pendingHoverCell = -1;
+                    _hoverTimerStart = DateTime.UtcNow;
+                    _hoverWaitMs = 200;
+                    if (!_hoverChartTimer.Enabled) _hoverChartTimer.Start();
+                }
+                else
+                {
+                    CancelHoverChart(false);
+                }
+                return;
+            }
+            if (!_hoverLeaving && _pendingHoverCell == cellIdx) return;
+            _hoverLeaving = false;
+            _pendingHoverCell = cellIdx;
+            _hoverTimerStart = DateTime.UtcNow;
+            // Warm transition (100ms) when popup is already visible so switching adjacent cells slides smoothly without flicker!
+            _hoverWaitMs = _mgr.IsHoverChartVisible ? 100 : Math.Max(150, _mgr.Config.HoverChartDelayMs);
+            if (!_hoverChartTimer.Enabled) _hoverChartTimer.Start();
+        }
+
+        private void CancelHoverChart(bool hideImmediate)
+        {
+            if (_hoverChartTimer != null) _hoverChartTimer.Stop();
+            _pendingHoverCell = -1;
+            _hoverLeaving = false;
+            if (hideImmediate) _mgr.HideHoverChart(true);
+        }
+
+        private void TickHoverChartDwell()
+        {
+            if (!_mgr.Config.HoverChartEnabled || _dragging || _resizing || !Visible || _colState != CollapseState.Expanded)
+            {
+                CancelHoverChart(true);
+                return;
+            }
+            if ((DateTime.UtcNow - _hoverTimerStart).TotalMilliseconds < _hoverWaitMs) return;
+            _hoverChartTimer.Stop();
+
+            if (_hoverLeaving || _pendingHoverCell < 0 || _pendingHoverCell >= _mgr.Config.Metrics.Count)
+            {
+                _hoverLeaving = false;
+                _pendingHoverCell = -1;
+                _mgr.HideHoverChart(false);
+                return;
+            }
+
+            int idx = _pendingHoverCell;
+            string metric = _mgr.Config.Metrics[idx];
+            var cellLocal = GetMetricCellRect(idx);
+            if (cellLocal.IsEmpty || metric == "clock") { _mgr.HideHoverChart(false); return; }
+            var cellScreen = new Rectangle(Left + (int)Math.Round(cellLocal.X), Top + (int)Math.Round(cellLocal.Y),
+                (int)Math.Round(cellLocal.Width), (int)Math.Round(cellLocal.Height));
+            var panelScreen = new Rectangle(Left + ShadowMargin, Top + ShadowMargin, Width - ShadowMargin * 2, Height - ShadowMargin * 2);
+            var th = ResolveTheme(ThemePalette.Get(_mgr.Config.Theme), _mgr.Config);
+            _mgr.ShowHoverChart(metric, cellScreen, panelScreen, _mgr.Config.LayoutMode, th, _snap);
+        }
+
+        public void RefreshHoverChartIfVisible()
+        {
+            if (!_mgr.IsHoverChartVisible) return;
+            var th = ResolveTheme(ThemePalette.Get(_mgr.Config.Theme), _mgr.Config);
+            _mgr.RefreshHoverChart(th, _snap);
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            if (!_mgr.Config.HoverChartEnabled || _hoverCellIndex < 0) return;
+            int[] ranges = new[] { 1, 10, 60 };
+            int cur = Array.IndexOf(ranges, _mgr.Config.HoverChartRangeMin);
+            if (cur < 0) cur = 1;
+            int next = e.Delta > 0 ? Math.Max(0, cur - 1) : Math.Min(ranges.Length - 1, cur + 1);
+            if (next != cur)
+            {
+                _mgr.Config.HoverChartRangeMin = ranges[next];
+                _mgr.SaveConfig();
+                if (_mgr.IsHoverChartVisible)
+                    RefreshHoverChartIfVisible();
+                else
+                    ScheduleHoverChart(_hoverCellIndex);
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            SyncHotKeys();
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            UnregisterHotKeys();
+            base.OnHandleDestroyed(e);
+        }
+
+        public void SyncHotKeys()
+        {
+            if (!IsHandleCreated) return;
+            UnregisterHotKeys();
+            if (!_mgr.Config.HotkeyEnabled) return;
+            uint mods = Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT;
+            _hkVisOk = Native.RegisterHotKey(Handle, HK_TOGGLE_VIS, mods, (uint)Keys.D);
+            _hkClickOk = Native.RegisterHotKey(Handle, HK_TOGGLE_CLICK, mods, (uint)Keys.T);
+            if ((!_hkVisOk || !_hkClickOk) && !_hkWarned)
+            {
+                _hkWarned = true;
+                var failed = new List<string>();
+                if (!_hkVisOk) failed.Add("Ctrl+Alt+D（显隐）");
+                if (!_hkClickOk) failed.Add("Ctrl+Alt+T（穿透）");
+                _mgr.NotifyBalloon("DeskPulse 热键冲突", "以下全局热键已被其他程序占用：" + string.Join("、", failed.ToArray()), ToolTipIcon.Warning, null);
+            }
+        }
+
+        public void UnregisterHotKeys()
+        {
+            if (!IsHandleCreated) return;
+            try
+            {
+                if (_hkVisOk) { Native.UnregisterHotKey(Handle, HK_TOGGLE_VIS); _hkVisOk = false; }
+                if (_hkClickOk) { Native.UnregisterHotKey(Handle, HK_TOGGLE_CLICK); _hkClickOk = false; }
+            }
+            catch { }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == Native.WM_HOTKEY)
+            {
+                int id = m.WParam.ToInt32();
+                if (id == HK_TOGGLE_VIS) { _mgr.TogglePanelVisibility(); return; }
+                if (id == HK_TOGGLE_CLICK) { _mgr.ToggleClickThroughHotkey(); return; }
+            }
+            base.WndProc(ref m);
+        }
+
+        // Feature 1: Trigger 3-pulse danger border flash
+        public void TriggerAlertFlash()
+        {
+            if (!_mgr.Config.AlertFlash || Native.PrefersReducedMotion()) return;
+            _alertPulseTime = AlertPulseDuration;
+            _dirty = true;
+            _mgr.KickAnimation();
+        }
+
+        // Feature 8: Edge auto-collapse helpers (only outer edges of WorkingArea, never across dual-monitor seams!)
+        private bool CanAutoCollapse()
+        {
+            var cfg = _mgr.Config;
+            return cfg.EdgeCollapse && !cfg.ClickThrough && !cfg.LockAll && !cfg.Borderless && !_dragging && !_resizing;
+        }
+
+        private CollapseEdge DetectOuterEdge()
+        {
+            if (!CanAutoCollapse()) return CollapseEdge.None;
+            var rect = new Rectangle(_expandedX, _expandedY, Width, Height);
+            var scr = Screen.FromRectangle(rect);
+            var wa = scr.WorkingArea;
+            var all = Screen.AllScreens;
+            bool horiz = _mgr.Config.LayoutMode == "horizontal";
+
+            const int snapTol = 24;
+            // Signed comparison: triggers BOTH near the edge (<= snapTol) AND when pushed PAST the screen edge!
+            // If multiple edges match (corner / overshoot), pick the deepest/closest outer edge.
+            CollapseEdge bestEdge = CollapseEdge.None;
+            int bestScore = int.MinValue; // higher = further past edge / closer to edge
+
+            if (rect.Top <= wa.Top + snapTol && !HasNeighbor(scr, all, 0, -1))
+            {
+                int score = wa.Top - rect.Top; // >0 means overflowing past Top
+                if (score > bestScore) { bestScore = score; bestEdge = CollapseEdge.Top; }
+            }
+            if (rect.Bottom >= wa.Bottom - snapTol && !HasNeighbor(scr, all, 0, 1))
+            {
+                int score = rect.Bottom - wa.Bottom; // >0 means overflowing past Bottom
+                if (score > bestScore) { bestScore = score; bestEdge = CollapseEdge.Bottom; }
+            }
+            if (!horiz)
+            {
+                if (rect.Left <= wa.Left + snapTol && !HasNeighbor(scr, all, -1, 0))
+                {
+                    int score = wa.Left - rect.Left;
+                    if (score > bestScore) { bestScore = score; bestEdge = CollapseEdge.Left; }
+                }
+                if (rect.Right >= wa.Right - snapTol && !HasNeighbor(scr, all, 1, 0))
+                {
+                    int score = rect.Right - wa.Right;
+                    if (score > bestScore) { bestScore = score; bestEdge = CollapseEdge.Right; }
+                }
+            }
+            return bestEdge;
+        }
+
+        // If user dragged the panel past a screen edge to trigger collapse, clamp the saved expanded anchor
+        // cleanly inside WorkingArea so expanding always reveals the FULL panel!
+        private bool ClampExpandedInsideWorkingArea()
+        {
+            var wa = Screen.FromRectangle(new Rectangle(_expandedX, _expandedY, Width, Height)).WorkingArea;
+            const int margin = 6;
+            int cx = _expandedX, cy = _expandedY;
+            if (cx < wa.Left) cx = wa.Left + margin;
+            else if (cx + Width > wa.Right) cx = wa.Right - Width - margin;
+            if (cy < wa.Top) cy = wa.Top + margin;
+            else if (cy + Height > wa.Bottom) cy = wa.Bottom - Height - margin;
+            if (cx != _expandedX || cy != _expandedY)
+            {
+                _expandedX = cx;
+                _expandedY = cy;
+                _mgr.Config.PanelX = cx;
+                _mgr.Config.PanelY = cy;
+                return true;
+            }
+            return false;
+        }
+
+        private static bool HasNeighbor(Screen cur, Screen[] all, int dx, int dy)
+        {
+            var b = cur.Bounds;
+            var probe = new Point(
+                dx < 0 ? b.Left - 8 : (dx > 0 ? b.Right + 8 : b.Left + b.Width / 2),
+                dy < 0 ? b.Top - 8 : (dy > 0 ? b.Bottom + 8 : b.Top + b.Height / 2));
+            foreach (var s in all)
+            {
+                if (s.DeviceName == cur.DeviceName) continue;
+                if (s.Bounds.Contains(probe)) return true;
+            }
+            return false;
+        }
+
+        private Point GetCollapsedLocation(CollapseEdge edge)
+        {
+            var wa = Screen.FromRectangle(new Rectangle(_expandedX, _expandedY, Width, Height)).WorkingArea;
+            switch (edge)
+            {
+                case CollapseEdge.Left: return new Point(wa.Left - Width + CollapseStripPx, _expandedY);
+                case CollapseEdge.Right: return new Point(wa.Right - CollapseStripPx, _expandedY);
+                case CollapseEdge.Top: return new Point(_expandedX, wa.Top - Height + CollapseStripPx);
+                case CollapseEdge.Bottom: return new Point(_expandedX, wa.Bottom - CollapseStripPx);
+                default: return new Point(_expandedX, _expandedY);
+            }
+        }
+
+        public void ForceExpand()
+        {
+            bool wasMoved = (_colState != CollapseState.Expanded || _colProg > 0f);
+            _colState = CollapseState.Expanded;
+            _colEdge = CollapseEdge.None;
+            _colProg = 0f;
+            if (wasMoved && IsHandleCreated)
+            {
+                ClampExpandedInsideWorkingArea();
+                Location = new Point(_expandedX, _expandedY);
+                if (_mgr.Config.Theme == "refract") CaptureRefractBackdrop(true);
+                _dirty = true;
+                RenderLayered(true);
+            }
+        }
+
+        public void SyncCollapseAfterPosChange()
+        {
+            _expandedX = _mgr.Config.PanelX;
+            _expandedY = _mgr.Config.PanelY;
+            _colState = CollapseState.Expanded;
+            _colProg = 0f;
+            _colEdge = DetectOuterEdge();
+            if (_colEdge != CollapseEdge.None && !_hover && CanAutoCollapse())
+            {
+                _colState = CollapseState.WaitCollapse;
+                _colTimerStart = DateTime.UtcNow;
+                _mgr.KickAnimation();
+            }
+        }
+
+        // Feature 15: Export clean panel bitmap (hides hover/glow, un-premultiplies refract alpha!)
+        public Bitmap CapturePanelBitmap()
+        {
+            if (!IsHandleCreated || Width <= 0 || Height <= 0) return null;
+            if (_colState != CollapseState.Expanded) ForceExpand();
+
+            bool sHover = _hover, sGrip = _hoverGrip;
+            int sBtn = _hoverBtn, sCell = _hoverCellIndex, sLastCell = _lastDrawnHoverCell;
+            float sHoverAnim = _hoverAnim, sLens = _lensPresence, sCellFade = _hoverCellFade, sAlert = _alertPulseTime;
+
+            _hover = false; _hoverGrip = false; _hoverBtn = -1; _hoverCellIndex = -1; _lastDrawnHoverCell = -1;
+            _hoverAnim = 0f; _lensPresence = 0f; _hoverCellFade = 0f; _alertPulseTime = 0f;
+
+            try
+            {
+                var cfg = _mgr.Config;
+                var card = CardRect;
+                int cx = Math.Max(0, (int)Math.Floor(card.X));
+                int cy = Math.Max(0, (int)Math.Floor(card.Y));
+                int cw = Math.Max(1, Math.Min(Width - cx, (int)Math.Ceiling(card.Width) + 1));
+                int ch = Math.Max(1, Math.Min(Height - cy, (int)Math.Ceiling(card.Height) + 1));
+
+                if (cfg.Theme == "refract" && !cfg.Borderless)
+                {
+                    if (_refractBg == null || _refractBgW < 16) CaptureRefractBackdrop(true);
+                    RenderLayered(true);
+                    if (_outBuf != null && _outBuf.Length == Width * Height * 4)
+                    {
+                        var bmp = new Bitmap(cw, ch, PixelFormat.Format32bppArgb);
+                        var bd = bmp.LockBits(new Rectangle(0, 0, cw, ch), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+                        int dstStride = bd.Stride;
+                        var dst = new byte[Math.Abs(dstStride) * ch];
+                        int srcStride = Width * 4;
+                        for (int y = 0; y < ch; y++)
+                        {
+                            int sr = (cy + y) * srcStride + cx * 4;
+                            int dr = y * dstStride;
+                            for (int x = 0; x < cw; x++)
+                            {
+                                int si = sr + x * 4;
+                                int di = dr + x * 4;
+                                int a = _outBuf[si + 3];
+                                if (a == 255)
+                                {
+                                    dst[di] = _outBuf[si];
+                                    dst[di + 1] = _outBuf[si + 1];
+                                    dst[di + 2] = _outBuf[si + 2];
+                                    dst[di + 3] = 255;
+                                }
+                                else if (a > 0)
+                                {
+                                    // Un-premultiply BGRA so PNG rounded edges stay crisp instead of dark!
+                                    int b = (_outBuf[si] * 255 + a / 2) / a;
+                                    int g = (_outBuf[si + 1] * 255 + a / 2) / a;
+                                    int r = (_outBuf[si + 2] * 255 + a / 2) / a;
+                                    dst[di] = (byte)(b > 255 ? 255 : b);
+                                    dst[di + 1] = (byte)(g > 255 ? 255 : g);
+                                    dst[di + 2] = (byte)(r > 255 ? 255 : r);
+                                    dst[di + 3] = (byte)a;
+                                }
+                            }
+                        }
+                        Marshal.Copy(dst, 0, bd.Scan0, dst.Length);
+                        bmp.UnlockBits(bd);
+                        return bmp;
+                    }
+                }
+
+                // Non-refract or fallback: render directly onto clean transparent Bitmap cropped to card
+                var outBmp = new Bitmap(cw, ch, PixelFormat.Format32bppArgb);
+                using (var g = Graphics.FromImage(outBmp))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g.CompositingQuality = CompositingQuality.HighQuality;
+                    g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                    g.Clear(Color.Transparent);
+                    g.TranslateTransform(-cx, -cy);
+                    DrawPanel(g, false);
+                }
+                return outBmp;
+            }
+            finally
+            {
+                _hover = sHover; _hoverGrip = sGrip; _hoverBtn = sBtn; _hoverCellIndex = sCell; _lastDrawnHoverCell = sLastCell;
+                _hoverAnim = sHoverAnim; _lensPresence = sLens; _hoverCellFade = sCellFade; _alertPulseTime = sAlert;
+                _overlayDirty = true;
+                RenderLayered(true);
+            }
         }
 
         protected override CreateParams CreateParams
@@ -1744,6 +2418,8 @@ namespace DeskPulse
         {
             if (disposing)
             {
+                StopVsyncWorker();
+                if (_hoverChartTimer != null) { _hoverChartTimer.Stop(); _hoverChartTimer.Dispose(); _hoverChartTimer = null; }
                 ReleaseCaptureDib();
                 ReleaseFrameDib();
                 if (_screenDc != IntPtr.Zero) { Native.ReleaseDC(IntPtr.Zero, _screenDc); _screenDc = IntPtr.Zero; }
@@ -1757,26 +2433,442 @@ namespace DeskPulse
             base.Dispose(disposing);
         }
 
-        // Returns true if backdrop pixels actually changed (skips redundant render on static desktop!)
-        // Uses cached foreground _overlayBmp so live background frames skip ALL GDI+ text/icon/sparkline redraws!
-        public bool RefreshRefractLive()
+        public bool IsInteracting { get { return _dragging || _resizing; } }
+
+        public bool ConsumeDirty()
         {
+            if (!_dirty) return false;
+            _dirty = false;
+            return true;
+        }
+
+        private static int ComputeRefractPad(AppConfig cfg)
+        {
+            int blurReach = 0;
+            if (cfg.GlassBlur > 0)
+            {
+                int r = Math.Max(1, (cfg.GlassBlur + 1) / 2);
+                int passes = r >= 3 ? 2 : 1;
+                blurReach = r * 2 * passes;
+            }
+            float refractStrength = cfg.GlassRefraction * 0.42f;
+            float chromaSpread = cfg.GlassChroma * 0.09f;
+            int chromaOut = chromaSpread > 1f ? (int)Math.Ceiling((chromaSpread - 1f) * refractStrength) : 0;
+            return Math.Max(8, Math.Min(28, blurReach + chromaOut + 4));
+        }
+
+        // Perimeter-weighted dense fingerprint hash read DIRECTLY from a top-down DIBSection!
+        // Covers a 20x20 body grid PLUS explicit top/bottom/left/right border & pad strips so bottom-entering windows never stall!
+        private static long ComputePerimeterHash(IntPtr dibBits, int cw, int ch, int stride, int padX, int padY,
+            ref int[] prevSamples, ref int[] curSamples, out int changedCount, out int sampleCount)
+        {
+            const int maxSamples = 1024;
+            if (curSamples == null || curSamples.Length < maxSamples) curSamples = new int[maxSamples];
+            if (prevSamples == null || prevSamples.Length < maxSamples) prevSamples = new int[maxSamples];
+
+            long hash = 17;
+            int idx = 0;
+            int chg = 0;
+
+            // 1) Body 20x20 grid (spanning full 0..cw-1 / 0..ch-1)
+            int stepX = Math.Max(4, cw / 20);
+            int stepY = Math.Max(4, ch / 20);
+            for (int y = 0; y < ch && idx < maxSamples; y += stepY)
+            {
+                int row = y * stride;
+                for (int x = 0; x < cw && idx < maxSamples; x += stepX)
+                {
+                    int px = Marshal.ReadInt32(dibBits, row + x * 4) & 0x00FFFFFF;
+                    curSamples[idx] = px;
+                    if (px != prevSamples[idx]) chg++;
+                    hash = hash * 31 + px;
+                    idx++;
+                }
+            }
+
+            // 2) Explicit horizontal edge strips (top pad, top panel, bottom panel, bottom pad)
+            int yTopPad = Math.Max(0, Math.Min(ch - 1, 2));
+            int yTopCard = Math.Max(0, Math.Min(ch - 1, padY + 2));
+            int yBotCard = Math.Max(0, Math.Min(ch - 1, ch - padY - 3));
+            int yBotPad = Math.Max(0, Math.Min(ch - 1, ch - 3));
+            int eStepX = Math.Max(4, cw / 32);
+            int[] hRows = new[] { yTopPad, yTopCard, yBotCard, yBotPad };
+            for (int ri = 0; ri < hRows.Length && idx < maxSamples; ri++)
+            {
+                int ry = hRows[ri];
+                if (ri > 0 && ry == hRows[ri - 1]) continue;
+                int row = ry * stride;
+                for (int x = 2; x < cw - 2 && idx < maxSamples; x += eStepX)
+                {
+                    int px = Marshal.ReadInt32(dibBits, row + x * 4) & 0x00FFFFFF;
+                    curSamples[idx] = px;
+                    if (px != prevSamples[idx]) chg++;
+                    hash = hash * 31 + px;
+                    idx++;
+                }
+            }
+
+            // 3) Explicit vertical edge strips (left pad, left panel, right panel, right pad)
+            int xLPad = Math.Max(0, Math.Min(cw - 1, 2));
+            int xLCard = Math.Max(0, Math.Min(cw - 1, padX + 2));
+            int xRCard = Math.Max(0, Math.Min(cw - 1, cw - padX - 3));
+            int xRPad = Math.Max(0, Math.Min(cw - 1, cw - 3));
+            int eStepY = Math.Max(4, ch / 24);
+            int[] vCols = new[] { xLPad, xLCard, xRCard, xRPad };
+            for (int ci = 0; ci < vCols.Length && idx < maxSamples; ci++)
+            {
+                int cx = vCols[ci];
+                if (ci > 0 && cx == vCols[ci - 1]) continue;
+                int colOff = cx * 4;
+                for (int y = 2; y < ch - 2 && idx < maxSamples; y += eStepY)
+                {
+                    int px = Marshal.ReadInt32(dibBits, y * stride + colOff) & 0x00FFFFFF;
+                    curSamples[idx] = px;
+                    if (px != prevSamples[idx]) chg++;
+                    hash = hash * 31 + px;
+                    idx++;
+                }
+            }
+
+            changedCount = chg;
+            sampleCount = idx;
+            return hash;
+        }
+
+        public void SyncWorkerParams()
+        {
+            if (!IsHandleCreated) return;
+            var cfg = _mgr.Config;
+            var card = CardRect;
+            float r = Math.Min(Math.Max(cfg.CardRadius, 22f), Math.Min(card.Width, card.Height) / 3.0f);
+            var vs = SystemInformation.VirtualScreen;
+            bool active = Visible && cfg.Theme == "refract" && !cfg.Borderless && _wdaActive && !_dragging && !_resizing && _colState == CollapseState.Expanded;
+            lock (_paramLock)
+            {
+                _pLeft = Left; _pTop = Top; _pWidth = Width; _pHeight = Height;
+                _pPad = ComputeRefractPad(cfg);
+                _pBlur = cfg.GlassBlur; _pRefract = cfg.GlassRefraction; _pChroma = cfg.GlassChroma;
+                _pBoostWhite = cfg.GlassBoostWhite; _pOpacity = cfg.Opacity;
+                _pAutoContrast = cfg.AutoContrastText; _pIsLight = _bgIsLight; _pLightBlend = _bgLightBlend;
+                _pCardX = card.X; _pCardY = card.Y; _pCardW = card.Width; _pCardH = card.Height; _pCardRad = r;
+                _pVsLeft = vs.Left; _pVsTop = vs.Top; _pVsRight = vs.Right; _pVsBottom = vs.Bottom;
+                _vsyncActive = active;
+            }
+            if (active && !_vsyncFailed) StartVsyncWorker();
+        }
+
+        public bool IsVsyncWorkerRunning { get { return _vsyncThread != null && _vsyncThread.IsAlive && _vsyncActive && !_vsyncFailed; } }
+
+        private void StartVsyncWorker()
+        {
+            if (_vsyncThread != null && _vsyncThread.IsAlive) return;
+            _vsyncStop = false;
+            _vsyncThread = new Thread(VsyncWorkerLoop)
+            {
+                IsBackground = true,
+                Priority = ThreadPriority.AboveNormal,
+                Name = "DeskPulse-Vsync"
+            };
+            _vsyncThread.Start();
+        }
+
+        public void StopVsyncWorker()
+        {
+            _vsyncStop = true;
+            _vsyncActive = false;
+            var t = _vsyncThread;
+            _vsyncThread = null;
+            if (t != null && t.IsAlive && Thread.CurrentThread != t)
+            {
+                try { t.Join(250); } catch { }
+            }
+        }
+
+        private void VsyncWorkerLoop()
+        {
+            IntPtr wScreenDc = IntPtr.Zero, wCapDc = IntPtr.Zero, wCapDib = IntPtr.Zero, wCapOld = IntPtr.Zero, wCapBits = IntPtr.Zero;
+            int wCapW = 0, wCapH = 0;
+            byte[] wBgA = null, wBgB = null, wHalfSrc = null, wHalfTmp = null, wHalfDst = null;
+            bool wUseA = true;
+            int[] wPrev = null, wCur = null;
+            long lastHash = 0;
+            bool hasHash = false;
+            DateTime lastChange = DateTime.MinValue;
+            DateTime lastFlip = DateTime.MinValue;
+            int flushFailCount = 0;
+            var cycleSw = Stopwatch.StartNew();
+
+            try
+            {
+                wScreenDc = Native.GetDC(IntPtr.Zero);
+                if (wScreenDc == IntPtr.Zero) { _vsyncFailed = true; return; }
+
+                while (!_vsyncStop)
+                {
+                    if (!_vsyncActive)
+                    {
+                        Thread.Sleep(24);
+                        continue;
+                    }
+
+                    // Steady vsync-locked cadence measured from previous capture start:
+                    // ~60Hz during motion (10ms DWM breathing room -> kills 6.2↔13.7ms judder & 11ms BitBlt spikes!),
+                    // stepping gently down to ~30Hz / ~20Hz when idle.
+                    double idleMs = (DateTime.UtcNow - lastChange).TotalMilliseconds;
+                    double minCycleMs = idleMs > 1500 ? 46.0 : (idleMs > 400 ? 31.0 : 15.0);
+                    while (!_vsyncStop && _vsyncActive)
+                    {
+                        int hr = 0;
+                        try { hr = Native.DwmFlush(); } catch { hr = -1; }
+                        if (hr != 0)
+                        {
+                            flushFailCount++;
+                            if (flushFailCount > 5) { _vsyncFailed = true; return; }
+                            Thread.Sleep(16);
+                            break;
+                        }
+                        flushFailCount = 0;
+                        if (cycleSw.Elapsed.TotalMilliseconds >= minCycleMs) break;
+                    }
+                    if (_vsyncStop || !_vsyncActive) continue;
+                    cycleSw.Restart();
+
+                    // Snapshot panel bounds & config atomically
+                    int pL, pT, pW, pH, pad, blur, refr, chroma, vsL, vsT, vsR, vsB;
+                    bool boost, autoC, isLight;
+                    float lightBlend;
+                    double opacity;
+                    RectangleF card; float rad;
+                    lock (_paramLock)
+                    {
+                        if (!_vsyncActive || _pWidth < 16 || _pHeight < 16) continue;
+                        pL = _pLeft; pT = _pTop; pW = _pWidth; pH = _pHeight; pad = _pPad;
+                        blur = _pBlur; refr = _pRefract; chroma = _pChroma;
+                        boost = _pBoostWhite; opacity = _pOpacity; autoC = _pAutoContrast;
+                        isLight = _pIsLight; lightBlend = _pLightBlend;
+                        card = new RectangleF(_pCardX, _pCardY, _pCardW, _pCardH); rad = _pCardRad;
+                        vsL = _pVsLeft; vsT = _pVsTop; vsR = _pVsRight; vsB = _pVsBottom;
+                    }
+
+                    int sx = Math.Max(vsL, pL - pad);
+                    int sy = Math.Max(vsT, pT - pad);
+                    int ex = Math.Min(vsR, pL + pW + pad);
+                    int ey = Math.Min(vsB, pT + pH + pad);
+                    int cw = ex - sx, ch = ey - sy;
+                    if (cw < 16 || ch < 16) continue;
+
+                    // Ensure worker-private top-down DIBSection
+                    if (wCapDc == IntPtr.Zero || wCapW != cw || wCapH != ch)
+                    {
+                        if (wCapDc != IntPtr.Zero)
+                        {
+                            if (wCapOld != IntPtr.Zero) { Native.SelectObject(wCapDc, wCapOld); wCapOld = IntPtr.Zero; }
+                            if (wCapDib != IntPtr.Zero) { Native.DeleteObject(wCapDib); wCapDib = IntPtr.Zero; }
+                            Native.DeleteDC(wCapDc); wCapDc = IntPtr.Zero;
+                        }
+                        wCapDc = Native.CreateCompatibleDC(wScreenDc);
+                        if (wCapDc == IntPtr.Zero) continue;
+                        var bi = new Native.BITMAPINFO();
+                        bi.bmiHeader.biSize = (uint)Marshal.SizeOf(typeof(Native.BITMAPINFOHEADER));
+                        bi.bmiHeader.biWidth = cw; bi.bmiHeader.biHeight = -ch;
+                        bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = Native.BI_RGB;
+                        wCapDib = Native.CreateDIBSection(wCapDc, ref bi, Native.DIB_RGB_COLORS, out wCapBits, IntPtr.Zero, 0);
+                        if (wCapDib == IntPtr.Zero || wCapBits == IntPtr.Zero)
+                        {
+                            Native.DeleteDC(wCapDc); wCapDc = IntPtr.Zero; continue;
+                        }
+                        wCapOld = Native.SelectObject(wCapDc, wCapDib);
+                        wCapW = cw; wCapH = ch;
+                        hasHash = false;
+                    }
+
+                    // Vsync-aligned screen readback directly into worker DIB
+                    if (!Native.BitBlt(wCapDc, 0, 0, cw, ch, wScreenDc, sx, sy, Native.SRCCOPY)) continue;
+
+                    int stride = cw * 4;
+                    int padX = pL - sx, padY = pT - sy;
+                    int chgCnt, sampCnt;
+                    long hash = ComputePerimeterHash(wCapBits, cw, ch, stride, padX, padY, ref wPrev, ref wCur, out chgCnt, out sampCnt);
+
+                    bool changed = (!hasHash || hash != lastHash || chgCnt > 0);
+                    if (!changed) continue;
+
+                    hasHash = true;
+                    lastHash = hash;
+                    lastChange = DateTime.UtcNow;
+                    int[] tmp = wPrev; wPrev = wCur; wCur = tmp;
+                    int len = stride * ch;
+                    // Double-buffered capture arrays so UI thread can safely read _latestBg while worker captures next frame!
+                    byte[] wBg;
+                    if (wUseA) { if (wBgA == null || wBgA.Length != len) wBgA = new byte[len]; wBg = wBgA; }
+                    else { if (wBgB == null || wBgB.Length != len) wBgB = new byte[len]; wBg = wBgB; }
+                    wUseA = !wUseA;
+                    Marshal.Copy(wCapBits, wBg, 0, len);
+
+                    // Detect luminance polarity with wide hysteresis + 350ms debounce; NEVER snap veil RGB directly!
+                    // UI thread smoothly eases _bgLightBlend -> _pLightBlend so veil and text cross-fade in lockstep!
+                    bool flipContrast = false;
+                    Color avgBg = Color.Empty;
+                    bool newIsLight = isLight;
+                    if (autoC && (DateTime.UtcNow - lastFlip).TotalMilliseconds >= 350)
+                    {
+                        double sr = 0, sg = 0, sb = 0; int cnt = 0;
+                        int lxStep = Math.Max(8, cw / 8), lyStep = Math.Max(8, ch / 8);
+                        for (int y = lyStep; y < ch - lyStep; y += lyStep)
+                        {
+                            int row = y * stride;
+                            for (int x = lxStep; x < cw - lxStep; x += lxStep)
+                            {
+                                int ii = row + x * 4;
+                                sb += wBg[ii]; sg += wBg[ii + 1]; sr += wBg[ii + 2]; cnt++;
+                            }
+                        }
+                        if (cnt > 0)
+                        {
+                            avgBg = Color.FromArgb(255, (int)(sr / cnt), (int)(sg / cnt), (int)(sb / cnt));
+                            double lum = Gfx.RelativeLuminance(avgBg);
+                            if (lum > 0.60) newIsLight = true;
+                            else if (lum < 0.34) newIsLight = false;
+                            if (newIsLight != isLight)
+                            {
+                                flipContrast = true;
+                                lastFlip = DateTime.UtcNow;
+                                lock (_paramLock) { _pIsLight = newIsLight; }
+                            }
+                        }
+                    }
+
+                    // Compose completely off the UI thread into double-buffered _backOutBuf using smooth lightBlend!
+                    int outLen = pW * pH * 4;
+                    if (_backOutBuf == null || _backOutBuf.Length != outLen) _backOutBuf = new byte[outLen];
+                    lock (_composeLock)
+                    {
+                        _latestBg = wBg; _latestBgW = cw; _latestBgH = ch; _latestPadX = padX; _latestPadY = padY;
+                        if (pW != Width || pH != Height) continue;
+                        ComposeRefractCore(wBg, cw, ch, padX, padY, pW, pH, card, rad,
+                            blur, refr, chroma, boost, opacity, autoC, lightBlend, false,
+                            _backOutBuf, ref wHalfSrc, ref wHalfTmp, ref wHalfDst);
+                        // Atomic swap latest-wins front/back buffer
+                        byte[] swap = _frontOutBuf;
+                        _frontOutBuf = _backOutBuf;
+                        _backOutBuf = swap;
+                        _frontW = pW; _frontH = pH;
+                        if (flipContrast)
+                        {
+                            _pendingAvgBg = avgBg;
+                            _pendingBgIsLight = newIsLight;
+                            _hasPendingBgFlip = true;
+                        }
+                    }
+
+                    if (Interlocked.Exchange(ref _presentPending, 1) == 0 && IsHandleCreated && !_vsyncStop)
+                    {
+                        try { BeginInvoke(_presentAction); }
+                        catch { Interlocked.Exchange(ref _presentPending, 0); }
+                    }
+                }
+            }
+            catch { _vsyncFailed = true; }
+            finally
+            {
+                if (wCapDc != IntPtr.Zero)
+                {
+                    if (wCapOld != IntPtr.Zero) Native.SelectObject(wCapDc, wCapOld);
+                    if (wCapDib != IntPtr.Zero) Native.DeleteObject(wCapDib);
+                    Native.DeleteDC(wCapDc);
+                }
+                if (wScreenDc != IntPtr.Zero) Native.ReleaseDC(IntPtr.Zero, wScreenDc);
+            }
+        }
+
+        private void PresentLatestFrame()
+        {
+            Interlocked.Exchange(ref _presentPending, 0);
+            if (IsDisposed || !IsHandleCreated || !Visible || _dragging || _resizing) return;
+            if (_mgr.Config.Theme != "refract" || _mgr.Config.Borderless) return;
+
+            bool needOverlay = false;
+            if (_hasPendingBgFlip)
+            {
+                _hasPendingBgFlip = false;
+                _hasSampledBg = true;
+                _sampledBg = _pendingAvgBg;
+                _bgIsLight = _pendingBgIsLight;
+                lock (_paramLock) { _pIsLight = _bgIsLight; }
+                _mgr.KickAnimation(); // Smoothly cross-fade BOTH glass veil & text polarity together!
+                needOverlay = true;
+            }
+            if (needOverlay || _overlayDirty)
+            {
+                EnsureOverlayBuffer(Width, Height);
+                // Perform GDI+ overlay redraw OUTSIDE _composeLock so the vsync worker never stalls!
+                _overlayG.CompositingMode = CompositingMode.SourceCopy;
+                _overlayG.Clear(Color.Transparent);
+                _overlayG.CompositingMode = CompositingMode.SourceOver;
+                DrawPanel(_overlayG, true);
+                int ovLen = Width * Height * 4;
+                var obd = _overlayBmp.LockBits(new Rectangle(0, 0, Width, Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+                lock (_composeLock)
+                {
+                    if (_overlayBuf == null || _overlayBuf.Length != ovLen) _overlayBuf = new byte[ovLen];
+                    Marshal.Copy(obd.Scan0, _overlayBuf, 0, ovLen);
+                    RebuildOverlaySparse(Width * Height);
+                    _overlayDirty = false;
+                }
+                _overlayBmp.UnlockBits(obd);
+            }
+
+            byte[] frame = null;
+            int fw = 0, fh = 0;
+            if (needOverlay)
+            {
+                // Re-compose with the fresh overlay + _latestBg so updated text/veil ALWAYS appear on the exact same frame!
+                RenderLayered(false);
+                return;
+            }
+            lock (_composeLock)
+            {
+                if (_frontOutBuf != null && _frontW == Width && _frontH == Height && _frontOutBuf.Length == Width * Height * 4)
+                {
+                    frame = _frontOutBuf; fw = _frontW; fh = _frontH;
+                }
+            }
+            if (frame != null && EnsureFrameDib(fw, fh))
+            {
+                Marshal.Copy(frame, 0, _frameDibBits, fw * fh * 4);
+                PushFrameDib(fw, fh);
+            }
+        }
+
+        // Captures live backdrop for the unified frame scheduler (fallback when vsync worker is inactive)
+        public bool CaptureRefractLiveFrame(out bool needOverlay)
+        {
+            needOverlay = false;
             if (_refractBusy) return false;
             if (!IsHandleCreated || !Visible || _mgr.Config.Theme != "refract" || _mgr.Config.Borderless) return false;
             if (!_wdaActive) SyncCaptureAffinity();
             if (!_wdaActive) return false;
-            if (_dragging || _resizing) return false; // mousemove handles live capture during drag/resize
+            if (_dragging || _resizing) return false;
 
             _refractBusy = true;
             try
             {
                 bool prevLight = _bgIsLight;
                 if (!CaptureRefractBackdrop(false)) return false;
-                bool contrastFlipped = (_mgr.Config.AutoContrastText && prevLight != _bgIsLight);
-                RenderLayered(contrastFlipped || _overlayDirty);
+                needOverlay = (_mgr.Config.AutoContrastText && prevLight != _bgIsLight) || _overlayDirty;
                 return true;
             }
             finally { _refractBusy = false; }
+        }
+
+        // Returns true if backdrop pixels actually changed (skips redundant render on static desktop!)
+        // Uses cached foreground _overlayBmp so live background frames skip ALL GDI+ text/icon/sparkline redraws!
+        public bool RefreshRefractLive()
+        {
+            bool needOverlay;
+            if (!CaptureRefractLiveFrame(out needOverlay)) return false;
+            RenderLayered(needOverlay);
+            return true;
         }
 
         private bool CaptureRefractBackdrop(bool force)
@@ -1784,12 +2876,13 @@ namespace DeskPulse
             if (!IsHandleCreated || !Visible) return false;
             if (!_wdaActive) return false;
             var now = DateTime.UtcNow;
-            if (!force && (now - _lastRefractCap).TotalMilliseconds < 12) return false;
+            // Tight 4ms safety guard against mousemove burst spam (no longer drops 16ms timer ticks!)
+            if (!force && (now - _lastRefractCap).TotalMilliseconds < 4) return false;
             _lastRefractCap = now;
 
             try
             {
-                int pad = Math.Max(10, Math.Min(32, 10 + _mgr.Config.GlassRefraction / 4));
+                int pad = ComputeRefractPad(_mgr.Config);
                 var vs = SystemInformation.VirtualScreen;
                 int sx = Math.Max(vs.Left, Left - pad);
                 int sy = Math.Max(vs.Top, Top - pad);
@@ -1803,34 +2896,33 @@ namespace DeskPulse
                 if (!Native.BitBlt(_capDc, 0, 0, cw, ch, _screenDc, sx, sy, Native.SRCCOPY)) return false;
 
                 int stride = cw * 4;
+                int padX = Left - sx;
+                int padY = Top - sy;
+                bool sizeChanged = (cw != _refractBgW || ch != _refractBgH);
+
+                // Perimeter-weighted dense hash read DIRECTLY from _capDibBits BEFORE Marshal.Copy!
+                int chgCnt, sampCnt;
+                long hash = ComputePerimeterHash(_capDibBits, cw, ch, stride, padX, padY, ref _uiPrevSamples, ref _uiCurSamples, out chgCnt, out sampCnt);
+                if (!force && !sizeChanged && hash == _lastBgHash && chgCnt == 0)
+                {
+                    if (_uiMotionFrames > 0) _uiMotionFrames--;
+                    return false;
+                }
+                _lastBgHash = hash;
+                int[] swap = _uiPrevSamples; _uiPrevSamples = _uiCurSamples; _uiCurSamples = swap;
+                if (!force && chgCnt >= Math.Max(4, sampCnt / 16)) _uiMotionFrames = 4;
+
                 int len = stride * ch;
                 if (_refractBg == null || _refractBg.Length != len) _refractBg = new byte[len];
                 Marshal.Copy(_capDibBits, _refractBg, 0, len);
 
-                bool sizeChanged = (cw != _refractBgW || ch != _refractBgH);
                 _refractBgW = cw;
                 _refractBgH = ch;
-                _refractPad = Math.Min(Left - sx, Top - sy);
+                _refractPadX = padX;
+                _refractPadY = padY;
 
-                // Fast sparse fingerprint hash (64 points) — skip full blur/shader/ULW if background is static!
-                long hash = 17;
-                int stepX = Math.Max(4, cw / 8);
-                int stepY = Math.Max(4, ch / 8);
-                for (int y = stepY / 2; y < ch; y += stepY)
-                {
-                    int row = y * stride;
-                    for (int x = stepX / 2; x < cw; x += stepX)
-                    {
-                        int idx = row + x * 4;
-                        hash = hash * 31 + ((_refractBg[idx] << 16) | (_refractBg[idx + 1] << 8) | _refractBg[idx + 2]);
-                    }
-                }
-                if (!force && !sizeChanged && hash == _lastBgHash)
-                    return false;
-                _lastBgHash = hash;
-
-                // Compute real behind-panel center luminance FREE from this buffer (for AutoContrastText!)
-                if (_mgr.Config.AutoContrastText)
+                // Compute real behind-panel center luminance FREE from this buffer (debounced 240ms for AutoContrastText!)
+                if (_mgr.Config.AutoContrastText && (force || !_hasSampledBg || (now - _lastContrastFlip).TotalMilliseconds >= 240))
                 {
                     double sr = 0, sg = 0, sb = 0; int cnt = 0;
                     int lxStep = Math.Max(8, _refractBgW / 8);
@@ -1849,15 +2941,49 @@ namespace DeskPulse
                         var avg = Color.FromArgb(255, (int)(sr / cnt), (int)(sg / cnt), (int)(sb / cnt));
                         _sampledBg = avg;
                         double lum = Gfx.RelativeLuminance(avg);
+                        bool prev = _bgIsLight;
                         if (!_hasSampledBg) { _bgIsLight = lum > 0.48; _smoothBg = avg; _bgLightBlend = _bgIsLight ? 1f : 0f; _hasSampledBg = true; }
-                        else if (lum > 0.52) _bgIsLight = true;
-                        else if (lum < 0.42) _bgIsLight = false;
+                        else if (lum > 0.56) _bgIsLight = true;
+                        else if (lum < 0.38) _bgIsLight = false;
+                        if (_bgIsLight != prev) _lastContrastFlip = now;
                         if (force) { _smoothBg = avg; _bgLightBlend = _bgIsLight ? 1f : 0f; }
                     }
                 }
                 return true;
             }
             catch { return false; }
+        }
+
+        private void EnsureToneLut(bool boostWhite, int veilA, int veilR, int veilG, int veilB)
+        {
+            if (_toneInit && _toneBoost == boostWhite && _toneVeilA == veilA &&
+                _toneVeilR == veilR && _toneVeilG == veilG && _toneVeilB == veilB)
+                return;
+            if (_toneLutR == null)
+            {
+                _toneLutR = new byte[256];
+                _toneLutG = new byte[256];
+                _toneLutB = new byte[256];
+            }
+            int invVeilA = 256 - veilA;
+            for (int v = 0; v < 256; v++)
+            {
+                int r = boostWhite ? ((v * 286 >> 8) + 16) : v;
+                int g = boostWhite ? ((v * 286 >> 8) + 16) : v;
+                int b = boostWhite ? ((v * 288 >> 8) + 18) : v;
+                r = (r * invVeilA + veilR * veilA) >> 8;
+                g = (g * invVeilA + veilG * veilA) >> 8;
+                b = (b * invVeilA + veilB * veilA) >> 8;
+                _toneLutR[v] = (byte)(r < 0 ? 0 : (r > 255 ? 255 : r));
+                _toneLutG[v] = (byte)(g < 0 ? 0 : (g > 255 ? 255 : g));
+                _toneLutB[v] = (byte)(b < 0 ? 0 : (b > 255 ? 255 : b));
+            }
+            _toneInit = true;
+            _toneBoost = boostWhite;
+            _toneVeilA = veilA;
+            _toneVeilR = veilR;
+            _toneVeilG = veilG;
+            _toneVeilB = veilB;
         }
 
         private void EnsureRefractLut(int outW, int outH, RectangleF card, float rad, int refractAmt, int chromaAmt)
@@ -1867,16 +2993,29 @@ namespace DeskPulse
 
             _lutW = outW; _lutH = outH; _lutRad = rad; _lutRefract = refractAmt; _lutChroma = chromaAmt;
             int total = outW * outH;
-            _lutFlags = new byte[total];
-            _lutAlpha = new byte[total];
-            _lutOx = new float[total];
-            _lutOy = new float[total];
-            _lutRdx = new float[total];
-            _lutRdy = new float[total];
-            _lutBdx = new float[total];
-            _lutBdy = new float[total];
-            _lutSpec = new byte[total];
-            _lutEdgeDark = new byte[total];
+            if (_lutFlags == null || total > _lutCap || (_lutCap > total * 4 && _lutCap > 65536))
+            {
+                _lutCap = total;
+                _lutFlags = new byte[total];
+                _lutAlpha = new byte[total];
+                _lutOx = new float[total];
+                _lutOy = new float[total];
+                _lutRdx = new float[total];
+                _lutRdy = new float[total];
+                _lutBdx = new float[total];
+                _lutBdy = new float[total];
+                _lutSpec = new byte[total];
+                _lutEdgeDark = new byte[total];
+            }
+            else
+            {
+                Array.Clear(_lutFlags, 0, total);
+            }
+            if (_rowIntStart == null || _rowIntStart.Length < outH)
+            {
+                _rowIntStart = new int[outH];
+                _rowIntEnd = new int[outH];
+            }
 
             float cx = card.X + card.Width * 0.5f;
             float cy = card.Y + card.Height * 0.5f;
@@ -1888,11 +3027,20 @@ namespace DeskPulse
             float chromaSpread = chromaAmt * 0.09f;
             const float lx = -0.58f, ly = -0.81f;
 
+            var lutFlags = _lutFlags;
+            var lutAlpha = _lutAlpha;
+            var lutOx = _lutOx; var lutOy = _lutOy;
+            var lutRdx = _lutRdx; var lutRdy = _lutRdy;
+            var lutBdx = _lutBdx; var lutBdy = _lutBdy;
+            var lutSpec = _lutSpec; var lutEdgeDark = _lutEdgeDark;
+            var rowIntStart = _rowIntStart; var rowIntEnd = _rowIntEnd;
+
             for (int y = 0; y < outH; y++)
             {
                 float py = y + 0.5f - cy;
                 float ay = Math.Abs(py) - (hh - r);
                 int row = y * outW;
+                int intStart = outW, intEnd = 0;
                 for (int x = 0; x < outW; x++)
                 {
                     float px = x + 0.5f - cx;
@@ -1906,12 +3054,15 @@ namespace DeskPulse
 
                     int idx = row + x;
                     float alphaF = sd <= -0.2f ? 1f : Math.Max(0f, Math.Min(1f, (1.0f - sd) / 1.2f));
-                    _lutAlpha[idx] = (byte)(alphaF * 255f);
+                    byte ab = (byte)(alphaF * 255f);
+                    lutAlpha[idx] = ab;
                     float distIn = -sd;
 
-                    if (distIn >= bezel)
+                    if (distIn >= bezel && ab == 255)
                     {
-                        _lutFlags[idx] = 1; // Flat interior fast-path!
+                        lutFlags[idx] = 1; // Flat interior fast-path!
+                        if (intStart == outW) intStart = x;
+                        intEnd = x + 1;
                         continue;
                     }
 
@@ -1923,44 +3074,54 @@ namespace DeskPulse
                     float u = 1f - Math.Max(0f, distIn) / bezel;
                     float smooth = u * u * (3f - 2f * u);
                     float disp = -smooth * u * refractStrength;
-                    _lutOx[idx] = nx * disp;
-                    _lutOy[idx] = ny * disp;
+                    lutOx[idx] = nx * disp;
+                    lutOy[idx] = ny * disp;
 
                     float ndl = nx * lx + ny * ly;
                     float edgeBand = (float)Math.Exp(-Math.Max(0f, distIn) * 0.42f);
                     float spec = Math.Max(0f, ndl) * edgeBand * 0.72f + Math.Max(0f, -ndl) * edgeBand * 0.28f;
-                    _lutSpec[idx] = (byte)Math.Min(255f, spec * 195f);
+                    lutSpec[idx] = (byte)Math.Min(255f, spec * 195f);
 
                     if (distIn >= 0f && distIn < 1.6f)
-                        _lutEdgeDark[idx] = (byte)Math.Min(255f, (1f - distIn / 1.6f) * 62f);
+                        lutEdgeDark[idx] = (byte)Math.Min(255f, (1f - distIn / 1.6f) * 62f);
+                    else
+                        lutEdgeDark[idx] = 0;
 
                     if (chromaSpread > 0.01f && Math.Abs(disp) > 0.1f)
                     {
-                        _lutFlags[idx] = 3;
-                        _lutRdx[idx] = nx * disp * (1f - chromaSpread);
-                        _lutRdy[idx] = ny * disp * (1f - chromaSpread);
-                        _lutBdx[idx] = nx * disp * (1f + chromaSpread);
-                        _lutBdy[idx] = ny * disp * (1f + chromaSpread);
+                        lutFlags[idx] = 3;
+                        lutRdx[idx] = nx * disp * (1f - chromaSpread);
+                        lutRdy[idx] = ny * disp * (1f - chromaSpread);
+                        lutBdx[idx] = nx * disp * (1f + chromaSpread);
+                        lutBdy[idx] = ny * disp * (1f + chromaSpread);
                     }
                     else
                     {
-                        _lutFlags[idx] = 2;
+                        lutFlags[idx] = 2;
                     }
                 }
+                rowIntStart[y] = intStart;
+                rowIntEnd[y] = intEnd;
             }
         }
 
         // Fast 2-pass sliding BoxBlur on reusable half-resolution buffers (~8x faster than full-res!)
         private byte[] BoxBlurHalf(byte[] src, int srcW, int srcH, int radius, out int hw, out int hh)
         {
+            return BoxBlurHalfCore(src, srcW, srcH, radius, false, ref _halfSrc, ref _halfTmp, ref _halfDst, out hw, out hh);
+        }
+
+        private static byte[] BoxBlurHalfCore(byte[] src, int srcW, int srcH, int radius, bool singlePass,
+            ref byte[] halfSrc, ref byte[] halfTmp, ref byte[] halfDst, out int hw, out int hh)
+        {
             hw = Math.Max(4, srcW / 2);
             hh = Math.Max(4, srcH / 2);
             int halfLen = hw * hh * 4;
-            if (_halfSrc == null || _halfSrc.Length != halfLen)
+            if (halfSrc == null || halfSrc.Length != halfLen)
             {
-                _halfSrc = new byte[halfLen];
-                _halfTmp = new byte[halfLen];
-                _halfDst = new byte[halfLen];
+                halfSrc = new byte[halfLen];
+                halfTmp = new byte[halfLen];
+                halfDst = new byte[halfLen];
             }
             int srcStride = srcW * 4;
             int dstStride = hw * 4;
@@ -1979,18 +3140,20 @@ namespace DeskPulse
                     int i00 = sRow0 + sx * 4, i10 = sRow0 + sx1 * 4;
                     int i01 = sRow1 + sx * 4, i11 = sRow1 + sx1 * 4;
                     int o = dRow + x * 4;
-                    _halfSrc[o] = (byte)((src[i00] + src[i10] + src[i01] + src[i11]) >> 2);
-                    _halfSrc[o + 1] = (byte)((src[i00 + 1] + src[i10 + 1] + src[i01 + 1] + src[i11 + 1]) >> 2);
-                    _halfSrc[o + 2] = (byte)((src[i00 + 2] + src[i10 + 2] + src[i01 + 2] + src[i11 + 2]) >> 2);
-                    _halfSrc[o + 3] = 255;
+                    halfSrc[o] = (byte)((src[i00] + src[i10] + src[i01] + src[i11]) >> 2);
+                    halfSrc[o + 1] = (byte)((src[i00 + 1] + src[i10 + 1] + src[i01 + 1] + src[i11 + 1]) >> 2);
+                    halfSrc[o + 2] = (byte)((src[i00 + 2] + src[i10 + 2] + src[i01 + 2] + src[i11 + 2]) >> 2);
+                    halfSrc[o + 3] = 255;
                 }
             }
 
             int r = Math.Max(1, radius);
             int div = r * 2 + 1;
             int invDiv = (65536 + div / 2) / div; // fixed-point reciprocal (avoids integer division inside inner loop!)
-            int passes = radius >= 3 ? 2 : 1;
-            byte[] input = _halfSrc;
+            int passes = (!singlePass && radius >= 3) ? 2 : 1;
+            byte[] input = halfSrc;
+            int xEndFast = hw - r - 1;
+            int yEndFast = hh - r - 1;
             for (int p = 0; p < passes; p++)
             {
                 // Horizontal pass
@@ -2004,13 +3167,12 @@ namespace DeskPulse
                         int idx = row + cx * 4;
                         sumB += input[idx]; sumG += input[idx + 1]; sumR += input[idx + 2];
                     }
-                    int xEndFast = hw - r - 1;
                     for (int x = 0; x < hw; x++)
                     {
                         int o = row + x * 4;
-                        _halfTmp[o] = (byte)((sumB * invDiv) >> 16);
-                        _halfTmp[o + 1] = (byte)((sumG * invDiv) >> 16);
-                        _halfTmp[o + 2] = (byte)((sumR * invDiv) >> 16);
+                        halfTmp[o] = (byte)((sumB * invDiv) >> 16);
+                        halfTmp[o + 1] = (byte)((sumG * invDiv) >> 16);
+                        halfTmp[o + 2] = (byte)((sumR * invDiv) >> 16);
                         int ax = (x >= r && x < xEndFast) ? (x + r + 1) : Math.Min(hw - 1, x + r + 1);
                         int sx = (x >= r && x < xEndFast) ? (x - r) : Math.Max(0, x - r);
                         int iAdd = row + ax * 4;
@@ -2029,24 +3191,43 @@ namespace DeskPulse
                     {
                         int cy = k < 0 ? 0 : (k >= hh ? hh - 1 : k);
                         int idx = cy * dstStride + col;
-                        sumB += _halfTmp[idx]; sumG += _halfTmp[idx + 1]; sumR += _halfTmp[idx + 2];
+                        sumB += halfTmp[idx]; sumG += halfTmp[idx + 1]; sumR += halfTmp[idx + 2];
                     }
                     for (int y = 0; y < hh; y++)
                     {
                         int o = y * dstStride + col;
-                        _halfDst[o] = (byte)((sumB * invDiv) >> 16);
-                        _halfDst[o + 1] = (byte)((sumG * invDiv) >> 16);
-                        _halfDst[o + 2] = (byte)((sumR * invDiv) >> 16);
-                        int iAdd = Math.Min(hh - 1, y + r + 1) * dstStride + col;
-                        int iSub = Math.Max(0, y - r) * dstStride + col;
-                        sumB += _halfTmp[iAdd] - _halfTmp[iSub];
-                        sumG += _halfTmp[iAdd + 1] - _halfTmp[iSub + 1];
-                        sumR += _halfTmp[iAdd + 2] - _halfTmp[iSub + 2];
+                        halfDst[o] = (byte)((sumB * invDiv) >> 16);
+                        halfDst[o + 1] = (byte)((sumG * invDiv) >> 16);
+                        halfDst[o + 2] = (byte)((sumR * invDiv) >> 16);
+                        int ay = (y >= r && y < yEndFast) ? (y + r + 1) : Math.Min(hh - 1, y + r + 1);
+                        int sy = (y >= r && y < yEndFast) ? (y - r) : Math.Max(0, y - r);
+                        int iAdd = ay * dstStride + col;
+                        int iSub = sy * dstStride + col;
+                        sumB += halfTmp[iAdd] - halfTmp[iSub];
+                        sumG += halfTmp[iAdd + 1] - halfTmp[iSub + 1];
+                        sumR += halfTmp[iAdd + 2] - halfTmp[iSub + 2];
                     }
                 }
-                input = _halfDst;
+                input = halfDst;
             }
-            return _halfDst;
+            return halfDst;
+        }
+
+        private static int SampleChannelBilinear(byte[] buf, int stride, int w, int h, float fx, float fy, int ch)
+        {
+            float maxX = w - 1.001f;
+            float maxY = h - 1.001f;
+            if (fx < 0f) fx = 0f; else if (fx > maxX) fx = maxX;
+            if (fy < 0f) fy = 0f; else if (fy > maxY) fy = maxY;
+            int x0 = (int)fx, y0 = (int)fy;
+            int tx = (int)((fx - x0) * 256f);
+            int ty = (int)((fy - y0) * 256f);
+            int itx = 256 - tx, ity = 256 - ty;
+            int i00 = y0 * stride + x0 * 4 + ch;
+            int i10 = i00 + 4;
+            int i01 = i00 + stride;
+            int i11 = i01 + 4;
+            return (buf[i00] * (itx * ity) + buf[i10] * (tx * ity) + buf[i01] * (itx * ty) + buf[i11] * (tx * ty)) >> 16;
         }
 
         private static void SampleBilinearFast(byte[] buf, int w, int h, float fx, float fy, out int r, out int g, out int b)
@@ -2096,12 +3277,17 @@ namespace DeskPulse
 
             bool boostWhite = cfg.GlassBoostWhite;
             int veilA = (int)Math.Max(0, Math.Min(140, Math.Round(cfg.Opacity * 92)));
-            int invVeilA = 256 - veilA;
-            int veilR = (_bgIsLight && cfg.AutoContrastText) ? 248 : 12;
-            int veilG = (_bgIsLight && cfg.AutoContrastText) ? 250 : 18;
-            int veilB = (_bgIsLight && cfg.AutoContrastText) ? 255 : 32;
-            int offX = Math.Max(0, Math.Min(_refractBgW - outW, _refractPad));
-            int offY = Math.Max(0, Math.Min(_refractBgH - outH, _refractPad));
+            float lb = cfg.AutoContrastText ? Math.Max(0f, Math.Min(1f, _bgLightBlend)) : 0f;
+            int veilR = (int)Math.Round(12f + (248f - 12f) * lb);
+            int veilG = (int)Math.Round(18f + (250f - 18f) * lb);
+            int veilB = (int)Math.Round(32f + (255f - 32f) * lb);
+            EnsureToneLut(boostWhite, veilA, veilR, veilG, veilB);
+            byte[] toneR = _toneLutR, toneG = _toneLutG, toneB = _toneLutB;
+            byte[] lutFlags = _lutFlags, lutAlpha = _lutAlpha, lutSpec = _lutSpec, lutEdgeDark = _lutEdgeDark;
+            float[] lutOx = _lutOx, lutOy = _lutOy, lutRdx = _lutRdx, lutRdy = _lutRdy, lutBdx = _lutBdx, lutBdy = _lutBdy;
+            byte[] outBuf = _outBuf;
+            int offX = Math.Max(0, Math.Min(_refractBgW - outW, _refractPadX));
+            int offY = Math.Max(0, Math.Min(_refractBgH - outH, _refractPadY));
             int srcStride = srcW * 4;
 
             for (int y = 0; y < outH; y++)
@@ -2114,7 +3300,7 @@ namespace DeskPulse
                 for (int x = 0; x < outW; x++)
                 {
                     int li = rowLut + x;
-                    byte flag = _lutFlags[li];
+                    byte flag = lutFlags[li];
                     if (flag == 0) continue;
 
                     int rr, gg, bb;
@@ -2123,40 +3309,31 @@ namespace DeskPulse
                         // Flat center ultra-fast integer path!
                         int sxI = Math.Min(srcW - 1, (int)((x + offX) * scale));
                         int si = srcRowBase + sxI * 4;
-                        bb = src[si]; gg = src[si + 1]; rr = src[si + 2];
+                        bb = toneB[src[si]];
+                        gg = toneG[src[si + 1]];
+                        rr = toneR[src[si + 2]];
                     }
                     else
                     {
                         float sxBase = (x + offX) * scale;
                         if (flag == 3)
                         {
-                            int dummy;
-                            SampleBilinearFast(src, srcW, srcH, sxBase + _lutRdx[li] * scale, syBase + _lutRdy[li] * scale, out rr, out dummy, out dummy);
-                            SampleBilinearFast(src, srcW, srcH, sxBase + _lutOx[li] * scale, syBase + _lutOy[li] * scale, out dummy, out gg, out dummy);
-                            SampleBilinearFast(src, srcW, srcH, sxBase + _lutBdx[li] * scale, syBase + _lutBdy[li] * scale, out dummy, out dummy, out bb);
+                            rr = SampleChannelBilinear(src, srcStride, srcW, srcH, sxBase + lutRdx[li] * scale, syBase + lutRdy[li] * scale, 2);
+                            gg = SampleChannelBilinear(src, srcStride, srcW, srcH, sxBase + lutOx[li] * scale, syBase + lutOy[li] * scale, 1);
+                            bb = SampleChannelBilinear(src, srcStride, srcW, srcH, sxBase + lutBdx[li] * scale, syBase + lutBdy[li] * scale, 0);
                         }
                         else
                         {
-                            SampleBilinearFast(src, srcW, srcH, sxBase + _lutOx[li] * scale, syBase + _lutOy[li] * scale, out rr, out gg, out bb);
+                            SampleBilinearFast(src, srcW, srcH, sxBase + lutOx[li] * scale, syBase + lutOy[li] * scale, out rr, out gg, out bb);
                         }
-                    }
 
-                    if (boostWhite)
-                    {
-                        rr = (rr * 286 >> 8) + 16;
-                        gg = (gg * 286 >> 8) + 16;
-                        bb = (bb * 288 >> 8) + 18;
-                    }
+                        rr = toneR[rr];
+                        gg = toneG[gg];
+                        bb = toneB[bb];
 
-                    rr = (rr * invVeilA + veilR * veilA) >> 8;
-                    gg = (gg * invVeilA + veilG * veilA) >> 8;
-                    bb = (bb * invVeilA + veilB * veilA) >> 8;
-
-                    if (flag != 1)
-                    {
-                        int spAdd = _lutSpec[li];
+                        int spAdd = lutSpec[li];
                         if (spAdd > 0) { rr += spAdd; gg += spAdd; bb += spAdd; }
-                        int ed = _lutEdgeDark[li];
+                        int ed = lutEdgeDark[li];
                         if (ed > 0)
                         {
                             int keep = 256 - ed;
@@ -2164,27 +3341,26 @@ namespace DeskPulse
                             gg = (gg * keep) >> 8;
                             bb = (bb * keep) >> 8;
                         }
+                        if (rr > 255) rr = 255; else if (rr < 0) rr = 0;
+                        if (gg > 255) gg = 255; else if (gg < 0) gg = 0;
+                        if (bb > 255) bb = 255; else if (bb < 0) bb = 0;
                     }
 
-                    if (rr > 255) rr = 255; else if (rr < 0) rr = 0;
-                    if (gg > 255) gg = 255; else if (gg < 0) gg = 0;
-                    if (bb > 255) bb = 255; else if (bb < 0) bb = 0;
-
-                    int a = _lutAlpha[li];
+                    int a = lutAlpha[li];
                     int o = rowOut + x * 4;
                     if (a == 255)
                     {
-                        _outBuf[o] = (byte)bb;
-                        _outBuf[o + 1] = (byte)gg;
-                        _outBuf[o + 2] = (byte)rr;
-                        _outBuf[o + 3] = 255;
+                        outBuf[o] = (byte)bb;
+                        outBuf[o + 1] = (byte)gg;
+                        outBuf[o + 2] = (byte)rr;
+                        outBuf[o + 3] = 255;
                     }
                     else
                     {
-                        _outBuf[o] = (byte)((bb * a) / 255);
-                        _outBuf[o + 1] = (byte)((gg * a) / 255);
-                        _outBuf[o + 2] = (byte)((rr * a) / 255);
-                        _outBuf[o + 3] = (byte)a;
+                        outBuf[o] = (byte)((bb * a) / 255);
+                        outBuf[o + 1] = (byte)((gg * a) / 255);
+                        outBuf[o + 2] = (byte)((rr * a) / 255);
+                        outBuf[o + 3] = (byte)a;
                     }
                 }
             }
@@ -2277,7 +3453,10 @@ namespace DeskPulse
                 int ny = Math.Max(wa.Top + 4, Math.Min(wa.Bottom - h - 4, cfg.PanelY));
                 cfg.PanelX = nx;
                 cfg.PanelY = ny;
-                Location = new Point(nx, ny);
+                _expandedX = nx;
+                _expandedY = ny;
+                if (_colState == CollapseState.Expanded)
+                    Location = new Point(nx, ny);
             }
             _dirty = true;
         }
@@ -2482,18 +3661,15 @@ namespace DeskPulse
             {
                 t.TextPrimary = Gfx.Lerp(lightInk, darkInk, lightT);
                 t.TextSecondary = Gfx.Lerp(lightInkSub, darkInkSub, lightT);
-                if (_bgIsLight)
-                {
-                    t.Accent = Gfx.Lerp(baseTh.Accent, darkInk, 0.44f);
-                    t.Accent2 = Gfx.Lerp(baseTh.Accent2, darkInk, 0.52f);
-                    t.Ok = Color.FromArgb(4, 120, 87);
-                    t.Warn = Color.FromArgb(146, 64, 14);
-                    t.Danger = Color.FromArgb(159, 18, 57);
-                }
+                t.Accent = Gfx.Lerp(baseTh.Accent, Gfx.Lerp(baseTh.Accent, darkInk, 0.44f), lightT);
+                t.Accent2 = Gfx.Lerp(baseTh.Accent2, Gfx.Lerp(baseTh.Accent2, darkInk, 0.52f), lightT);
+                t.Ok = Gfx.Lerp(baseTh.Ok, Color.FromArgb(4, 120, 87), lightT);
+                t.Warn = Gfx.Lerp(baseTh.Warn, Color.FromArgb(146, 64, 14), lightT);
+                t.Danger = Gfx.Lerp(baseTh.Danger, Color.FromArgb(159, 18, 57), lightT);
             }
 
-            // Flip subtle text shadow polarity (soft white halo behind dark ink, dark shadow behind light text)
-            Gfx.ShadowBaseColor = _bgIsLight ? Color.White : Color.Black;
+            // Flip subtle text shadow polarity smoothly
+            Gfx.ShadowBaseColor = Gfx.Lerp(Color.Black, Color.White, lightT);
             return t;
         }
 
@@ -2579,6 +3755,13 @@ namespace DeskPulse
 
         public bool StepAnimation(float dt)
         {
+            bool animDirty;
+            return StepAnimation(dt, true, out animDirty);
+        }
+
+        public bool StepAnimation(float dt, bool renderNow, out bool animDirty)
+        {
+            animDirty = false;
             if (!IsHandleCreated || !Visible) return false;
             bool reduced = Native.PrefersReducedMotion();
             bool animating = false;
@@ -2591,6 +3774,7 @@ namespace DeskPulse
                 if (_hoverCellFade > 0.001f) { _hoverCellFade = 0f; _dirty = true; }
                 float tl = _bgIsLight ? 1f : 0f;
                 if (Math.Abs(_bgLightBlend - tl) > 0.001f) { _bgLightBlend = tl; _dirty = true; }
+                lock (_paramLock) { _pLightBlend = _bgLightBlend; }
                 _smoothBg = _sampledBg;
                 foreach (var kv in _anims)
                 {
@@ -2611,16 +3795,17 @@ namespace DeskPulse
                 if (_mgr.Config.AutoContrastText && _hasSampledBg)
                 {
                     float targetLight = _bgIsLight ? 1f : 0f;
-                    if (Math.Abs(_bgLightBlend - targetLight) > 0.01f)
+                    if (Math.Abs(_bgLightBlend - targetLight) > 0.008f)
                     {
-                        _bgLightBlend += (targetLight - _bgLightBlend) * Math.Min(1f, dt * 8f);
+                        _bgLightBlend += (targetLight - _bgLightBlend) * Math.Min(1f, dt * 6.5f);
                         _dirty = true; animating = true;
                     }
                     else _bgLightBlend = targetLight;
+                    lock (_paramLock) { _pLightBlend = _bgLightBlend; }
 
                     if (Math.Abs(_smoothBg.R - _sampledBg.R) > 1 || Math.Abs(_smoothBg.G - _sampledBg.G) > 1 || Math.Abs(_smoothBg.B - _sampledBg.B) > 1)
                     {
-                        _smoothBg = Gfx.Lerp(_smoothBg, _sampledBg, Math.Min(1f, dt * 8f));
+                        _smoothBg = Gfx.Lerp(_smoothBg, _sampledBg, Math.Min(1f, dt * 6.5f));
                         _dirty = true; animating = true;
                     }
                     else _smoothBg = _sampledBg;
@@ -2702,7 +3887,110 @@ namespace DeskPulse
                 }
             }
 
-            if (_dirty) { _dirty = false; RenderLayered(); }
+            // Feature 1: 3-pulse danger border flash countdown
+            if (_alertPulseTime > 0f)
+            {
+                _alertPulseTime = Math.Max(0f, _alertPulseTime - dt);
+                _dirty = true;
+                if (_alertPulseTime > 0f) animating = true;
+            }
+
+            // Feature 8: Edge auto-collapse state machine
+            if (!CanAutoCollapse())
+            {
+                if (_colState != CollapseState.Expanded || _colProg > 0f)
+                {
+                    _colState = CollapseState.Expanded;
+                    _colEdge = CollapseEdge.None;
+                    _colProg = 0f;
+                    Location = new Point(_expandedX, _expandedY);
+                    if (_mgr.Config.Theme == "refract") CaptureRefractBackdrop(false);
+                    _dirty = true;
+                }
+            }
+            else if (_colState == CollapseState.WaitCollapse)
+            {
+                if (_hover) { _colState = CollapseState.Expanded; }
+                else if ((DateTime.UtcNow - _colTimerStart).TotalMilliseconds >= _mgr.Config.CollapseDelayMs)
+                {
+                    _colEdge = DetectOuterEdge();
+                    if (_colEdge != CollapseEdge.None)
+                    {
+                        CancelHoverChart(true);
+                        if (ClampExpandedInsideWorkingArea()) _mgr.SaveConfig();
+                        _colState = reduced ? CollapseState.Collapsed : CollapseState.Collapsing;
+                        _colProg = reduced ? 1f : 0f;
+                        if (reduced)
+                        {
+                            Location = GetCollapsedLocation(_colEdge);
+                            if (_mgr.Config.Theme == "refract") CaptureRefractBackdrop(false);
+                        }
+                        SyncWorkerParams();
+                        _dirty = true;
+                        animating = !reduced;
+                    }
+                    else _colState = CollapseState.Expanded;
+                }
+                else animating = true;
+            }
+            else if (_colState == CollapseState.WaitExpand)
+            {
+                if (!_hover) { _colState = CollapseState.Collapsed; }
+                else if ((DateTime.UtcNow - _colTimerStart).TotalMilliseconds >= 150)
+                {
+                    _colState = reduced ? CollapseState.Expanded : CollapseState.Expanding;
+                    _colProg = reduced ? 0f : _colProg;
+                    if (reduced)
+                    {
+                        Location = new Point(_expandedX, _expandedY);
+                        if (_mgr.Config.Theme == "refract") CaptureRefractBackdrop(false);
+                    }
+                    _dirty = true;
+                    animating = !reduced;
+                }
+                else animating = true;
+            }
+            else if (_colState == CollapseState.Collapsing || _colState == CollapseState.Expanding)
+            {
+                float step = dt / CollapseAnimSec;
+                if (_colState == CollapseState.Collapsing)
+                {
+                    _colProg += step;
+                    if (_colProg >= 1f) { _colProg = 1f; _colState = CollapseState.Collapsed; }
+                    else animating = true;
+                }
+                else
+                {
+                    _colProg -= step;
+                    if (_colProg <= 0f)
+                    {
+                        _colProg = 0f;
+                        _colState = CollapseState.Expanded;
+                        SyncWorkerParams();
+                        // If cursor already left while expanding, schedule collapse cleanly
+                        if (!_hover)
+                        {
+                            _colEdge = DetectOuterEdge();
+                            if (_colEdge != CollapseEdge.None) { _colState = CollapseState.WaitCollapse; _colTimerStart = DateTime.UtcNow; animating = true; }
+                        }
+                    }
+                    else animating = true;
+                }
+                // Ease-out cubic interpolation
+                float t = 1f - (float)Math.Pow(1f - _colProg, 3.0);
+                var cp = GetCollapsedLocation(_colEdge);
+                int ix = (int)Math.Round(_expandedX + (cp.X - _expandedX) * t);
+                int iy = (int)Math.Round(_expandedY + (cp.Y - _expandedY) * t);
+                Location = new Point(ix, iy);
+                if (_mgr.Config.Theme == "refract") CaptureRefractBackdrop(false);
+                _dirty = true;
+            }
+
+            if (_dirty)
+            {
+                animDirty = true;
+                if (renderNow) { _dirty = false; RenderLayered(); }
+            }
             return animating;
         }
 
@@ -2711,16 +3999,28 @@ namespace DeskPulse
         {
             base.OnMouseEnter(e);
             _hover = true;
+            if (_colState == CollapseState.Collapsed)
+            {
+                _colState = CollapseState.WaitExpand;
+                _colTimerStart = DateTime.UtcNow;
+            }
+            else if (_colState == CollapseState.WaitCollapse)
+            {
+                _colState = CollapseState.Expanded;
+            }
+            // Decouple cell hit-testing from PointerEffect so HoverHistoryPopup works even when pointer glow is disabled!
+            var enterPt = PointToClient(Cursor.Position);
+            int enterCell = HitMetricCell(enterPt);
+            _hoverCellIndex = enterCell;
             if (_mgr.Config.PointerEffect && Width > 0 && Height > 0)
             {
-                var pt = PointToClient(Cursor.Position);
                 var c = CardRect;
-                float nx = c.Width > 0 ? Math.Max(0.02f, Math.Min(0.98f, (pt.X - c.X) / c.Width)) : 0.5f;
-                float ny = c.Height > 0 ? Math.Max(0.02f, Math.Min(0.98f, (pt.Y - c.Y) / c.Height)) : 0.5f;
+                float nx = c.Width > 0 ? Math.Max(0.02f, Math.Min(0.98f, (enterPt.X - c.X) / c.Width)) : 0.5f;
+                float ny = c.Height > 0 ? Math.Max(0.02f, Math.Min(0.98f, (enterPt.Y - c.Y) / c.Height)) : 0.5f;
                 if (_lensPresence < 0.05f) { _lightX = nx; _lightY = ny; _lightVx = 0f; _lightVy = 0f; }
                 _targetLightX = nx; _targetLightY = ny;
-                _hoverCellIndex = HitMetricCell(pt);
             }
+            if (enterCell >= 0) ScheduleHoverChart(enterCell);
             _dirty = true;
             _mgr.KickAnimation();
         }
@@ -2729,6 +4029,21 @@ namespace DeskPulse
             base.OnMouseLeave(e);
             _hover = false; _hoverBtn = -1; _hoverGrip = false; _hoverCellIndex = -1;
             _targetLightX = 0.28f; _targetLightY = 0.12f;
+            ScheduleHoverChart(-1);
+            if (_colState == CollapseState.Expanded && CanAutoCollapse())
+            {
+                var edge = DetectOuterEdge();
+                if (edge != CollapseEdge.None)
+                {
+                    _colEdge = edge;
+                    _colState = CollapseState.WaitCollapse;
+                    _colTimerStart = DateTime.UtcNow;
+                }
+            }
+            else if (_colState == CollapseState.WaitExpand)
+            {
+                _colState = CollapseState.Collapsed;
+            }
             Cursor = Cursors.Default;
             _dirty = true;
             _mgr.KickAnimation();
@@ -2781,6 +4096,7 @@ namespace DeskPulse
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
+            CancelHoverChart(true);
             if (e.Button != MouseButtons.Left) return;
             Focus();
 
@@ -2792,6 +4108,10 @@ namespace DeskPulse
                 else if (btn == 2) { _mgr.Config.LockAll = !_mgr.Config.LockAll; _mgr.RefreshAllVisuals(false); }
                 return;
             }
+            if (_colState == CollapseState.Collapsed) { ForceExpand(); return; }
+
+            // Record click-to-open-history candidate EVEN when LockAll == true!
+            _clickCandidateCell = (!GripRect.Contains(e.Location)) ? HitMetricCell(e.Location) : -1;
             if (_mgr.Config.LockAll) return;
 
             if (GripRect.Contains(e.Location))
@@ -2810,6 +4130,7 @@ namespace DeskPulse
                 _dragStartMouse = Cursor.Position;
                 _resizeStartSize = Size;
                 Capture = true;
+                SyncWorkerParams();
             }
             else
             {
@@ -2849,7 +4170,7 @@ namespace DeskPulse
                     _mgr.Config.PanelWidth = nw;
                     _mgr.Config.PanelHeight = nh;
                     RecalcLayoutSize(false);
-                    if (_mgr.Config.Theme == "refract") CaptureRefractBackdrop(true);
+                    if (_mgr.Config.Theme == "refract") CaptureRefractBackdrop(false);
                     RenderLayered();
                 }
                 return;
@@ -2859,7 +4180,10 @@ namespace DeskPulse
             {
                 var cur = Cursor.Position;
                 if (Math.Abs(cur.X - _dragStartMouse.X) >= DragThreshold || Math.Abs(cur.Y - _dragStartMouse.Y) >= DragThreshold)
+                {
                     _dragging = true;
+                    SyncWorkerParams();
+                }
             }
 
             if (_dragging)
@@ -2879,10 +4203,21 @@ namespace DeskPulse
                 bool changed = (sx != _snapX || sy != _snapY);
                 _snapX = sx; _snapY = sy;
                 Location = new Point(nx, ny);
+                _expandedX = nx;
+                _expandedY = ny;
+                _colState = CollapseState.Expanded;
+                _colProg = 0f;
                 _mgr.Config.PanelX = nx;
                 _mgr.Config.PanelY = ny;
                 _mgr.Config.HasPanelPos = true;
-                if (_mgr.Config.Theme == "refract") { CaptureRefractBackdrop(false); RenderLayered(changed); }
+                if (_mgr.Config.Theme == "refract")
+                {
+                    bool capChanged = CaptureRefractBackdrop(false);
+                    if (capChanged || changed)
+                        RenderLayered(changed);
+                    else
+                        PushFrameDib(Width, Height); // move layered window directly without re-compositing!
+                }
                 else if (_mgr.Config.AutoContrastText) SampleBackdropColor(false);
                 if (changed && _mgr.Config.Theme != "refract") RenderLayered();
                 return;
@@ -2890,6 +4225,14 @@ namespace DeskPulse
 
             int hb = HitHeaderButton(e.Location);
             bool hg = _hover && !_mgr.Config.LockAll && GripRect.Contains(e.Location);
+            // Always update _hoverCellIndex regardless of PointerEffect so HoverHistoryPopup always tracks the cursor!
+            int hc = (hb >= 0 || hg) ? -1 : HitMetricCell(e.Location);
+            if (hc != _hoverCellIndex)
+            {
+                _hoverCellIndex = hc;
+                ScheduleHoverChart(hc);
+                if (_mgr.Config.PointerEffect) _dirty = true;
+            }
             if (_mgr.Config.PointerEffect && Width > 0 && Height > 0)
             {
                 _hover = true;
@@ -2899,8 +4242,6 @@ namespace DeskPulse
                 if (_lensPresence < 0.04f) { _lightX = nx; _lightY = ny; _lightVx = 0f; _lightVy = 0f; }
                 _targetLightX = nx;
                 _targetLightY = ny;
-                int hc = HitMetricCell(e.Location);
-                if (hc != _hoverCellIndex) { _hoverCellIndex = hc; _dirty = true; }
                 _mgr.KickAnimation();
             }
             if (hb != _hoverBtn || hg != _hoverGrip)
@@ -2920,6 +4261,10 @@ namespace DeskPulse
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
+            bool wasClick = (!_dragging && !_resizing && _clickCandidateCell >= 0 && e.Button == MouseButtons.Left);
+            int clickCell = _clickCandidateCell;
+            _clickCandidateCell = -1;
+
             if (_dragging || _resizing || _dragCandidate)
             {
                 bool changed = _dragging || _resizing;
@@ -2928,11 +4273,23 @@ namespace DeskPulse
                 Capture = false;
                 if (changed)
                 {
+                    _expandedX = Left;
+                    _expandedY = Top;
+                    _mgr.Config.PanelX = Left;
+                    _mgr.Config.PanelY = Top;
                     if (_mgr.Config.Theme == "refract") CaptureRefractBackdrop(true);
                     else if (_mgr.Config.AutoContrastText) SampleBackdropColor(true);
                     RenderLayered();
                     _mgr.SaveConfig();
                 }
+                SyncWorkerParams();
+            }
+
+            if (wasClick && clickCell >= 0 && clickCell < _mgr.Config.Metrics.Count)
+            {
+                string m = _mgr.Config.Metrics[clickCell];
+                if (m != "clock")
+                    _mgr.OpenHistoryChart(m);
             }
         }
 
@@ -2969,6 +4326,8 @@ namespace DeskPulse
                 else if (e.KeyCode == Keys.Down) ny += step;
                 else return;
                 Location = new Point(nx, ny);
+                _expandedX = nx; _expandedY = ny;
+                _colState = CollapseState.Expanded; _colProg = 0f;
                 _mgr.Config.PanelX = nx; _mgr.Config.PanelY = ny;
                 _mgr.SaveConfig(); e.Handled = true;
             }
@@ -3163,164 +4522,344 @@ namespace DeskPulse
         }
 
         // Zero-GDI+ fused refract + shadow + cached foreground composite directly into _outBuf!
+        // Uses precomputed tone LUT, interior row spans, single-channel chroma sampling, and sparse overlay scatter!
         private void ComposeRefractToBuf(int outW, int outH, RectangleF card, float rad, AppConfig cfg)
         {
             if (_refractBg == null || _refractBgW < 16 || _refractBgH < 16) return;
-            EnsureRefractLut(outW, outH, card, rad, cfg.GlassRefraction, cfg.GlassChroma);
+            int outLen = outW * outH * 4;
+            if (_outBuf == null || _outBuf.Length != outLen) _outBuf = new byte[outLen];
+            ComposeRefractCore(_refractBg, _refractBgW, _refractBgH, _refractPadX, _refractPadY,
+                outW, outH, card, rad, cfg.GlassBlur, cfg.GlassRefraction, cfg.GlassChroma,
+                cfg.GlassBoostWhite, cfg.Opacity, cfg.AutoContrastText, _bgLightBlend, false,
+                _outBuf, ref _halfSrc, ref _halfTmp, ref _halfDst);
+        }
+
+        private void ComposeRefractCore(byte[] bgBuf, int bgW, int bgH, int padX, int padY,
+            int outW, int outH, RectangleF card, float rad,
+            int glassBlur, int glassRefraction, int glassChroma, bool boostWhite, double opacity,
+            bool autoContrast, float lightBlend, bool fastMotion,
+            byte[] outBuf, ref byte[] halfSrc, ref byte[] halfTmp, ref byte[] halfDst)
+        {
+            if (bgBuf == null || bgW < 16 || bgH < 16 || outBuf == null) return;
+            EnsureRefractLut(outW, outH, card, rad, glassRefraction, glassChroma);
 
             byte[] src; int srcW, srcH; float scale;
-            if (cfg.GlassBlur > 0)
+            if (glassBlur > 0)
             {
-                int blurHalfR = Math.Max(1, (cfg.GlassBlur + 1) / 2);
-                src = BoxBlurHalf(_refractBg, _refractBgW, _refractBgH, blurHalfR, out srcW, out srcH);
+                int blurHalfR = Math.Max(1, (glassBlur + 1) / 2);
+                src = BoxBlurHalfCore(bgBuf, bgW, bgH, blurHalfR, fastMotion, ref halfSrc, ref halfTmp, ref halfDst, out srcW, out srcH);
                 scale = 0.5f;
             }
             else
             {
-                src = _refractBg; srcW = _refractBgW; srcH = _refractBgH; scale = 1f;
+                src = bgBuf; srcW = bgW; srcH = bgH; scale = 1f;
             }
 
             int outLen = outW * outH * 4;
-            if (_outBuf == null || _outBuf.Length != outLen) _outBuf = new byte[outLen];
+            if (outBuf.Length != outLen) return;
 
-            bool boostWhite = cfg.GlassBoostWhite;
-            int veilA = (int)Math.Max(0, Math.Min(140, Math.Round(cfg.Opacity * 92)));
-            int invVeilA = 256 - veilA;
-            int veilR = (_bgIsLight && cfg.AutoContrastText) ? 248 : 12;
-            int veilG = (_bgIsLight && cfg.AutoContrastText) ? 250 : 18;
-            int veilB = (_bgIsLight && cfg.AutoContrastText) ? 255 : 32;
-            int offX = Math.Max(0, Math.Min(_refractBgW - outW, _refractPad));
-            int offY = Math.Max(0, Math.Min(_refractBgH - outH, _refractPad));
+            int veilA = (int)Math.Max(0, Math.Min(140, Math.Round(opacity * 92)));
+            float lb = autoContrast ? Math.Max(0f, Math.Min(1f, lightBlend)) : 0f;
+            int veilR = (int)Math.Round(12f + (248f - 12f) * lb);
+            int veilG = (int)Math.Round(18f + (250f - 18f) * lb);
+            int veilB = (int)Math.Round(32f + (255f - 32f) * lb);
+            EnsureToneLut(boostWhite, veilA, veilR, veilG, veilB);
+
+            // Hoist all instance array fields into locals to aid JIT bounds-check elimination
+            byte[] toneR = _toneLutR, toneG = _toneLutG, toneB = _toneLutB;
+            byte[] lutFlags = _lutFlags, lutAlpha = _lutAlpha, lutSpec = _lutSpec, lutEdgeDark = _lutEdgeDark;
+            float[] lutOx = _lutOx, lutOy = _lutOy, lutRdx = _lutRdx, lutRdy = _lutRdy, lutBdx = _lutBdx, lutBdy = _lutBdy;
+            int[] rowIntStart = _rowIntStart, rowIntEnd = _rowIntEnd;
+            byte[] shadowBuf = _shadowBuf;
+            bool hasSh = (shadowBuf != null && shadowBuf.Length == outLen);
+
+            int offX = Math.Max(0, Math.Min(bgW - outW, padX));
+            int offY = Math.Max(0, Math.Min(bgH - outH, padY));
             int srcStride = srcW * 4;
-            bool hasSh = (_shadowBuf != null && _shadowBuf.Length == outLen);
-            bool hasOv = (_overlayBuf != null && _overlayBuf.Length == outLen);
+            bool isHalf = (scale == 0.5f);
 
             for (int y = 0; y < outH; y++)
             {
                 int rowLut = y * outW;
                 int rowOut = rowLut * 4;
-                int srcRowBase = Math.Min(srcH - 1, (int)((y + offY) * scale)) * srcStride;
+                int syI = (y + offY);
+                if (isHalf) syI >>= 1;
+                else syI = (int)(syI * scale);
+                if (syI >= srcH) syI = srcH - 1;
+                int srcRowBase = syI * srcStride;
                 float syBase = (y + offY) * scale;
 
-                for (int x = 0; x < outW; x++)
+                int iStart = rowIntStart[y];
+                int iEnd = rowIntEnd[y];
+                if (iEnd > outW) iEnd = outW;
+                if (iStart > iEnd) { iStart = outW; iEnd = outW; }
+
+                // Pass A1: left bevel / outer margin [0 .. iStart)
+                for (int x = 0; x < iStart; x++)
                 {
                     int li = rowLut + x;
                     int o = rowOut + x * 4;
-                    byte flag = _lutFlags[li];
-                    int db = 0, dg = 0, dr = 0, da = 0;
-
+                    byte flag = lutFlags[li];
                     if (flag == 0)
                     {
-                        if (hasSh) { db = _shadowBuf[o]; dg = _shadowBuf[o + 1]; dr = _shadowBuf[o + 2]; da = _shadowBuf[o + 3]; }
+                        if (hasSh) { outBuf[o] = shadowBuf[o]; outBuf[o + 1] = shadowBuf[o + 1]; outBuf[o + 2] = shadowBuf[o + 2]; outBuf[o + 3] = shadowBuf[o + 3]; }
+                        else { outBuf[o] = 0; outBuf[o + 1] = 0; outBuf[o + 2] = 0; outBuf[o + 3] = 0; }
+                        continue;
+                    }
+                    int rr, gg, bb;
+                    if (flag == 1)
+                    {
+                        int sxI = isHalf ? ((x + offX) >> 1) : (int)((x + offX) * scale);
+                        if (sxI >= srcW) sxI = srcW - 1;
+                        int si = srcRowBase + sxI * 4;
+                        bb = toneB[src[si]]; gg = toneG[src[si + 1]]; rr = toneR[src[si + 2]];
                     }
                     else
                     {
-                        int rr, gg, bb;
-                        if (flag == 1)
+                        float sxBase = (x + offX) * scale;
+                        if (flag == 3 && !fastMotion)
                         {
-                            int sxI = Math.Min(srcW - 1, (int)((x + offX) * scale));
-                            int si = srcRowBase + sxI * 4;
-                            bb = src[si]; gg = src[si + 1]; rr = src[si + 2];
+                            rr = SampleChannelBilinear(src, srcStride, srcW, srcH, sxBase + lutRdx[li] * scale, syBase + lutRdy[li] * scale, 2);
+                            gg = SampleChannelBilinear(src, srcStride, srcW, srcH, sxBase + lutOx[li] * scale, syBase + lutOy[li] * scale, 1);
+                            bb = SampleChannelBilinear(src, srcStride, srcW, srcH, sxBase + lutBdx[li] * scale, syBase + lutBdy[li] * scale, 0);
                         }
                         else
                         {
-                            float sxBase = (x + offX) * scale;
-                            if (flag == 3)
-                            {
-                                int dummy;
-                                SampleBilinearFast(src, srcW, srcH, sxBase + _lutRdx[li] * scale, syBase + _lutRdy[li] * scale, out rr, out dummy, out dummy);
-                                SampleBilinearFast(src, srcW, srcH, sxBase + _lutOx[li] * scale, syBase + _lutOy[li] * scale, out dummy, out gg, out dummy);
-                                SampleBilinearFast(src, srcW, srcH, sxBase + _lutBdx[li] * scale, syBase + _lutBdy[li] * scale, out dummy, out dummy, out bb);
-                            }
-                            else
-                            {
-                                SampleBilinearFast(src, srcW, srcH, sxBase + _lutOx[li] * scale, syBase + _lutOy[li] * scale, out rr, out gg, out bb);
-                            }
+                            SampleBilinearFast(src, srcW, srcH, sxBase + lutOx[li] * scale, syBase + lutOy[li] * scale, out rr, out gg, out bb);
                         }
-
-                        if (boostWhite)
-                        {
-                            rr = (rr * 286 >> 8) + 16;
-                            gg = (gg * 286 >> 8) + 16;
-                            bb = (bb * 288 >> 8) + 18;
-                        }
-
-                        rr = (rr * invVeilA + veilR * veilA) >> 8;
-                        gg = (gg * invVeilA + veilG * veilA) >> 8;
-                        bb = (bb * invVeilA + veilB * veilA) >> 8;
-
-                        if (flag != 1)
-                        {
-                            int spAdd = _lutSpec[li];
-                            if (spAdd > 0) { rr += spAdd; gg += spAdd; bb += spAdd; }
-                            int ed = _lutEdgeDark[li];
-                            if (ed > 0)
-                            {
-                                int keep = 256 - ed;
-                                rr = (rr * keep) >> 8;
-                                gg = (gg * keep) >> 8;
-                                bb = (bb * keep) >> 8;
-                            }
-                        }
-
+                        rr = toneR[rr]; gg = toneG[gg]; bb = toneB[bb];
+                        int spAdd = lutSpec[li];
+                        if (spAdd > 0) { rr += spAdd; gg += spAdd; bb += spAdd; }
+                        int ed = lutEdgeDark[li];
+                        if (ed > 0) { int keep = 256 - ed; rr = (rr * keep) >> 8; gg = (gg * keep) >> 8; bb = (bb * keep) >> 8; }
                         if (rr > 255) rr = 255; else if (rr < 0) rr = 0;
                         if (gg > 255) gg = 255; else if (gg < 0) gg = 0;
                         if (bb > 255) bb = 255; else if (bb < 0) bb = 0;
-
-                        int a = _lutAlpha[li];
-                        if (a == 255)
+                    }
+                    int a = lutAlpha[li];
+                    if (a == 255)
+                    {
+                        outBuf[o] = (byte)bb; outBuf[o + 1] = (byte)gg; outBuf[o + 2] = (byte)rr; outBuf[o + 3] = 255;
+                    }
+                    else
+                    {
+                        int pm = a + 1;
+                        int db = (bb * pm) >> 8, dg = (gg * pm) >> 8, dr = (rr * pm) >> 8, da = a;
+                        if (hasSh)
                         {
-                            db = bb; dg = gg; dr = rr; da = 255;
+                            int sa = shadowBuf[o + 3];
+                            if (sa > 0)
+                            {
+                                int invA = 256 - a;
+                                db += (shadowBuf[o] * invA) >> 8;
+                                dg += (shadowBuf[o + 1] * invA) >> 8;
+                                dr += (shadowBuf[o + 2] * invA) >> 8;
+                                da += (sa * invA) >> 8;
+                            }
+                        }
+                        outBuf[o] = (byte)db; outBuf[o + 1] = (byte)dg; outBuf[o + 2] = (byte)dr; outBuf[o + 3] = (byte)da;
+                    }
+                }
+
+                // Pass A2: branchless flat interior span [iStart .. iEnd) — pure Tone LUT lookup!
+                if (isHalf)
+                {
+                    int x = iStart;
+                    int o = rowOut + x * 4;
+                    for (; x < iEnd; x++, o += 4)
+                    {
+                        int sxI = (x + offX) >> 1;
+                        if (sxI >= srcW) sxI = srcW - 1;
+                        int si = srcRowBase + sxI * 4;
+                        outBuf[o] = toneB[src[si]];
+                        outBuf[o + 1] = toneG[src[si + 1]];
+                        outBuf[o + 2] = toneR[src[si + 2]];
+                        outBuf[o + 3] = 255;
+                    }
+                }
+                else
+                {
+                    int x = iStart;
+                    int o = rowOut + x * 4;
+                    for (; x < iEnd; x++, o += 4)
+                    {
+                        int sxI = x + offX;
+                        if (sxI >= srcW) sxI = srcW - 1;
+                        int si = srcRowBase + sxI * 4;
+                        outBuf[o] = toneB[src[si]];
+                        outBuf[o + 1] = toneG[src[si + 1]];
+                        outBuf[o + 2] = toneR[src[si + 2]];
+                        outBuf[o + 3] = 255;
+                    }
+                }
+
+                // Pass A3: right bevel / outer margin [iEnd .. outW)
+                for (int x = iEnd; x < outW; x++)
+                {
+                    int li = rowLut + x;
+                    int o = rowOut + x * 4;
+                    byte flag = lutFlags[li];
+                    if (flag == 0)
+                    {
+                        if (hasSh) { outBuf[o] = shadowBuf[o]; outBuf[o + 1] = shadowBuf[o + 1]; outBuf[o + 2] = shadowBuf[o + 2]; outBuf[o + 3] = shadowBuf[o + 3]; }
+                        else { outBuf[o] = 0; outBuf[o + 1] = 0; outBuf[o + 2] = 0; outBuf[o + 3] = 0; }
+                        continue;
+                    }
+                    int rr, gg, bb;
+                    if (flag == 1)
+                    {
+                        int sxI = isHalf ? ((x + offX) >> 1) : (int)((x + offX) * scale);
+                        if (sxI >= srcW) sxI = srcW - 1;
+                        int si = srcRowBase + sxI * 4;
+                        bb = toneB[src[si]]; gg = toneG[src[si + 1]]; rr = toneR[src[si + 2]];
+                    }
+                    else
+                    {
+                        float sxBase = (x + offX) * scale;
+                        if (flag == 3 && !fastMotion)
+                        {
+                            rr = SampleChannelBilinear(src, srcStride, srcW, srcH, sxBase + lutRdx[li] * scale, syBase + lutRdy[li] * scale, 2);
+                            gg = SampleChannelBilinear(src, srcStride, srcW, srcH, sxBase + lutOx[li] * scale, syBase + lutOy[li] * scale, 1);
+                            bb = SampleChannelBilinear(src, srcStride, srcW, srcH, sxBase + lutBdx[li] * scale, syBase + lutBdy[li] * scale, 0);
                         }
                         else
                         {
-                            int pm = a + 1;
-                            db = (bb * pm) >> 8;
-                            dg = (gg * pm) >> 8;
-                            dr = (rr * pm) >> 8;
-                            da = a;
-                            if (hasSh)
+                            SampleBilinearFast(src, srcW, srcH, sxBase + lutOx[li] * scale, syBase + lutOy[li] * scale, out rr, out gg, out bb);
+                        }
+                        rr = toneR[rr]; gg = toneG[gg]; bb = toneB[bb];
+                        int spAdd = lutSpec[li];
+                        if (spAdd > 0) { rr += spAdd; gg += spAdd; bb += spAdd; }
+                        int ed = lutEdgeDark[li];
+                        if (ed > 0) { int keep = 256 - ed; rr = (rr * keep) >> 8; gg = (gg * keep) >> 8; bb = (bb * keep) >> 8; }
+                        if (rr > 255) rr = 255; else if (rr < 0) rr = 0;
+                        if (gg > 255) gg = 255; else if (gg < 0) gg = 0;
+                        if (bb > 255) bb = 255; else if (bb < 0) bb = 0;
+                    }
+                    int a = lutAlpha[li];
+                    if (a == 255)
+                    {
+                        outBuf[o] = (byte)bb; outBuf[o + 1] = (byte)gg; outBuf[o + 2] = (byte)rr; outBuf[o + 3] = 255;
+                    }
+                    else
+                    {
+                        int pm = a + 1;
+                        int db = (bb * pm) >> 8, dg = (gg * pm) >> 8, dr = (rr * pm) >> 8, da = a;
+                        if (hasSh)
+                        {
+                            int sa = shadowBuf[o + 3];
+                            if (sa > 0)
                             {
-                                int sa = _shadowBuf[o + 3];
-                                if (sa > 0)
-                                {
-                                    int invA = 256 - a;
-                                    db += (_shadowBuf[o] * invA) >> 8;
-                                    dg += (_shadowBuf[o + 1] * invA) >> 8;
-                                    dr += (_shadowBuf[o + 2] * invA) >> 8;
-                                    da += (sa * invA) >> 8;
-                                }
+                                int invA = 256 - a;
+                                db += (shadowBuf[o] * invA) >> 8;
+                                dg += (shadowBuf[o + 1] * invA) >> 8;
+                                dr += (shadowBuf[o + 2] * invA) >> 8;
+                                da += (sa * invA) >> 8;
                             }
                         }
+                        outBuf[o] = (byte)db; outBuf[o + 1] = (byte)dg; outBuf[o + 2] = (byte)dr; outBuf[o + 3] = (byte)da;
                     }
-
-                    // Porter-Duff SrcOver blend cached foreground overlay pixel directly (zero GDI+ DrawImage!)
-                    if (hasOv)
-                    {
-                        int oa = _overlayBuf[o + 3];
-                        if (oa == 255)
-                        {
-                            db = _overlayBuf[o]; dg = _overlayBuf[o + 1]; dr = _overlayBuf[o + 2]; da = 255;
-                        }
-                        else if (oa > 0)
-                        {
-                            int invOa = 256 - oa;
-                            db = _overlayBuf[o] + ((db * invOa) >> 8);
-                            dg = _overlayBuf[o + 1] + ((dg * invOa) >> 8);
-                            dr = _overlayBuf[o + 2] + ((dr * invOa) >> 8);
-                            da = oa + ((da * invOa) >> 8);
-                            if (db > 255) db = 255;
-                            if (dg > 255) dg = 255;
-                            if (dr > 255) dr = 255;
-                            if (da > 255) da = 255;
-                        }
-                    }
-
-                    _outBuf[o] = (byte)db;
-                    _outBuf[o + 1] = (byte)dg;
-                    _outBuf[o + 2] = (byte)dr;
-                    _outBuf[o + 3] = (byte)da;
                 }
+            }
+
+            // Pass B: Porter-Duff SrcOver blend cached foreground overlay (sparse scatter when <55% opaque, linear when dense!)
+            if (_ovUseSparse)
+            {
+                int count = _ovCount;
+                int[] ovIdx = _ovIdx;
+                byte[] ovB = _ovB, ovG = _ovG, ovR = _ovR, ovA = _ovA;
+                for (int i = 0; i < count; i++)
+                {
+                    int o = ovIdx[i];
+                    int oa = ovA[i];
+                    if (oa == 255)
+                    {
+                        outBuf[o] = ovB[i]; outBuf[o + 1] = ovG[i]; outBuf[o + 2] = ovR[i]; outBuf[o + 3] = 255;
+                    }
+                    else
+                    {
+                        int invOa = 256 - oa;
+                        int db = ovB[i] + ((outBuf[o] * invOa) >> 8);
+                        int dg = ovG[i] + ((outBuf[o + 1] * invOa) >> 8);
+                        int dr = ovR[i] + ((outBuf[o + 2] * invOa) >> 8);
+                        int da = oa + ((outBuf[o + 3] * invOa) >> 8);
+                        outBuf[o] = db > 255 ? (byte)255 : (byte)db;
+                        outBuf[o + 1] = dg > 255 ? (byte)255 : (byte)dg;
+                        outBuf[o + 2] = dr > 255 ? (byte)255 : (byte)dr;
+                        outBuf[o + 3] = da > 255 ? (byte)255 : (byte)da;
+                    }
+                }
+            }
+            else if (_overlayBuf != null && _overlayBuf.Length == outLen)
+            {
+                byte[] ovBuf = _overlayBuf;
+                for (int o = 0; o < outLen; o += 4)
+                {
+                    int oa = ovBuf[o + 3];
+                    if (oa == 0) continue;
+                    if (oa == 255)
+                    {
+                        outBuf[o] = ovBuf[o]; outBuf[o + 1] = ovBuf[o + 1]; outBuf[o + 2] = ovBuf[o + 2]; outBuf[o + 3] = 255;
+                    }
+                    else
+                    {
+                        int invOa = 256 - oa;
+                        int db = ovBuf[o] + ((outBuf[o] * invOa) >> 8);
+                        int dg = ovBuf[o + 1] + ((outBuf[o + 1] * invOa) >> 8);
+                        int dr = ovBuf[o + 2] + ((outBuf[o + 2] * invOa) >> 8);
+                        int da = oa + ((outBuf[o + 3] * invOa) >> 8);
+                        outBuf[o] = db > 255 ? (byte)255 : (byte)db;
+                        outBuf[o + 1] = dg > 255 ? (byte)255 : (byte)dg;
+                        outBuf[o + 2] = dr > 255 ? (byte)255 : (byte)dr;
+                        outBuf[o + 3] = da > 255 ? (byte)255 : (byte)da;
+                    }
+                }
+            }
+        }
+
+        private void RebuildOverlaySparse(int totalPx)
+        {
+            byte[] ovBuf = _overlayBuf;
+            int len = totalPx * 4;
+            int threshold = (int)(totalPx * 0.55f);
+            int nz = 0;
+            for (int o = 3; o < len; o += 4)
+            {
+                if (ovBuf[o] > 0)
+                {
+                    nz++;
+                    if (nz > threshold)
+                    {
+                        _ovUseSparse = false;
+                        _ovCount = nz;
+                        return;
+                    }
+                }
+            }
+
+            _ovUseSparse = true;
+            _ovCount = nz;
+            if (_ovIdx == null || _ovIdx.Length < nz)
+            {
+                int cap = Math.Max(nz, 1024);
+                _ovIdx = new int[cap];
+                _ovB = new byte[cap];
+                _ovG = new byte[cap];
+                _ovR = new byte[cap];
+                _ovA = new byte[cap];
+            }
+            int k = 0;
+            int[] ovIdx = _ovIdx;
+            byte[] ovB = _ovB, ovG = _ovG, ovR = _ovR, ovA = _ovA;
+            for (int o = 0; o < len; o += 4)
+            {
+                byte oa = ovBuf[o + 3];
+                if (oa == 0) continue;
+                ovIdx[k] = o;
+                ovB[k] = ovBuf[o];
+                ovG[k] = ovBuf[o + 1];
+                ovR[k] = ovBuf[o + 2];
+                ovA[k] = oa;
+                k++;
             }
         }
 
@@ -3366,25 +4905,53 @@ namespace DeskPulse
 
                 if (rebuildOverlay || _overlayDirty)
                 {
+                    // Draw GDI+ overlay outside _composeLock so the vsync worker never blocks on text rendering
                     _overlayG.CompositingMode = CompositingMode.SourceCopy;
                     _overlayG.Clear(Color.Transparent);
                     _overlayG.CompositingMode = CompositingMode.SourceOver;
                     DrawPanel(_overlayG, true);
                     int ovLen = w * h * 4;
-                    if (_overlayBuf == null || _overlayBuf.Length != ovLen) _overlayBuf = new byte[ovLen];
                     var obd = _overlayBmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
-                    Marshal.Copy(obd.Scan0, _overlayBuf, 0, ovLen);
+                    lock (_composeLock)
+                    {
+                        if (_overlayBuf == null || _overlayBuf.Length != ovLen) _overlayBuf = new byte[ovLen];
+                        Marshal.Copy(obd.Scan0, _overlayBuf, 0, ovLen);
+                        RebuildOverlaySparse(w * h);
+                        _overlayDirty = false;
+                    }
                     _overlayBmp.UnlockBits(obd);
-                    _overlayDirty = false;
                 }
 
                 // Ultra-fast zero-GDI+ path: single fused buffer pass -> direct DIBSection -> UpdateLayeredWindow!
-                if (_refractBg != null && _refractBgW >= 16 && _refractBgH >= 16 && EnsureFrameDib(w, h))
+                // Always prefer _latestBg published by the vsync worker so StepAnimation/hover/PollTimer NEVER revert to stale _refractBg!
+                if (EnsureFrameDib(w, h))
                 {
-                    ComposeRefractToBuf(w, h, card, r, cfg);
-                    Marshal.Copy(_outBuf, 0, _frameDibBits, w * h * 4);
-                    PushFrameDib(w, h);
-                    return;
+                    bool composed = false;
+                    lock (_composeLock)
+                    {
+                        byte[] useBg = (_latestBg != null && _latestBgW >= 16 && _latestBgH >= 16 && IsVsyncWorkerRunning) ? _latestBg : _refractBg;
+                        int useW = (useBg == _latestBg) ? _latestBgW : _refractBgW;
+                        int useH = (useBg == _latestBg) ? _latestBgH : _refractBgH;
+                        int usePX = (useBg == _latestBg) ? _latestPadX : _refractPadX;
+                        int usePY = (useBg == _latestBg) ? _latestPadY : _refractPadY;
+                        if (useBg != null && useW >= 16 && useH >= 16)
+                        {
+                            int outLen = w * h * 4;
+                            if (_outBuf == null || _outBuf.Length != outLen) _outBuf = new byte[outLen];
+                            ComposeRefractCore(useBg, useW, useH, usePX, usePY, w, h, card, r,
+                                cfg.GlassBlur, cfg.GlassRefraction, cfg.GlassChroma, cfg.GlassBoostWhite,
+                                cfg.Opacity, cfg.AutoContrastText, _bgLightBlend, false,
+                                _outBuf, ref _halfSrc, ref _halfTmp, ref _halfDst);
+                            Marshal.Copy(_outBuf, 0, _frameDibBits, outLen);
+                            composed = true;
+                        }
+                    }
+                    if (composed)
+                    {
+                        PushFrameDib(w, h);
+                        SyncWorkerParams();
+                        return;
+                    }
                 }
             }
 
@@ -3768,6 +5335,39 @@ namespace DeskPulse
                     g.DrawLine(gp, rx - 9f, ry, rx, ry - 9f);
                     g.DrawLine(gp, rx - 5f, ry, rx, ry - 5f);
                     g.DrawLine(gp, rx - 1.5f, ry, rx, ry - 1.5f);
+                }
+            }
+
+            // ---- Feature 1: 3-pulse alert danger border flash ----
+            if (_alertPulseTime > 0f)
+            {
+                float progress = 1f - (_alertPulseTime / AlertPulseDuration); // 0..1
+                float wave = (float)Math.Abs(Math.Sin(progress * Math.PI * 3.0));
+                int pa = Math.Max(0, Math.Min(235, (int)Math.Round(wave * 225f)));
+                if (pa > 6)
+                {
+                    using (var ap = Gfx.RoundRect(card, r))
+                    using (var ab = new Pen(Gfx.WithAlpha(th.Danger, pa), 2.4f))
+                        g.DrawPath(ab, ap);
+                }
+            }
+
+            // ---- Feature 8: Accent grab handle centered inside the solid exposed 8px card strip ----
+            if (_colState == CollapseState.Collapsed && _colEdge != CollapseEdge.None)
+            {
+                float inset = ShadowMargin + 3.5f;
+                using (var hp = new Pen(Gfx.WithAlpha(th.Accent, 240), 3.2f))
+                {
+                    hp.StartCap = LineCap.Round;
+                    hp.EndCap = LineCap.Round;
+                    if (_colEdge == CollapseEdge.Top)
+                        g.DrawLine(hp, Width * 0.28f, Height - inset, Width * 0.72f, Height - inset);
+                    else if (_colEdge == CollapseEdge.Bottom)
+                        g.DrawLine(hp, Width * 0.28f, inset, Width * 0.72f, inset);
+                    else if (_colEdge == CollapseEdge.Left)
+                        g.DrawLine(hp, Width - inset, Height * 0.28f, Width - inset, Height * 0.72f);
+                    else if (_colEdge == CollapseEdge.Right)
+                        g.DrawLine(hp, inset, Height * 0.28f, inset, Height * 0.72f);
                 }
             }
         }
@@ -5218,6 +6818,11 @@ namespace DeskPulse
         private readonly List<GlasmioButton> _addChips = new List<GlasmioButton>();
         private GlasmioButton _btnUp, _btnDown, _btnRemove, _btnReset;
 
+        // Tab 3: Alerts, Edge Collapse, Hotkeys & Updates
+        private GlasmioSwitch _swAlertEn, _swAlertFlash, _swQuiet, _swCollapse, _swHotkey, _swHoverChart, _swAutoUpdate;
+        private GlasmioSlider _slAlertCpu, _slAlertRam, _slAlertGpu, _slAlertDisk, _slAlertBat, _slAlertCd, _slCollapseDelay;
+        private GlasmioButton _btnTestAlert, _btnCheckUpdate;
+
         private readonly List<GlasmioCardPanel> _cards = new List<GlasmioCardPanel>();
         private readonly List<Label> _sectionLabels = new List<Label>();
         private bool _loading;
@@ -5314,7 +6919,7 @@ namespace DeskPulse
             };
             _header.Controls.Add(_subLbl);
 
-            _tabs = new GlasmioSegmentedControl(_s, new[] { "外观与质感", "显示与交互", "指标与停靠" })
+            _tabs = new GlasmioSegmentedControl(_s, new[] { "外观与质感", "显示与交互", "指标与停靠", "告警与更多" })
             {
                 Location = new Point(padX, S(59)),
                 Size = new Size(w, S(30)),
@@ -5353,11 +6958,11 @@ namespace DeskPulse
             _doneBtn.Click += (s, e) => Close();
             _footer.Controls.Add(_doneBtn);
 
-            // ---- 3 Tab Pages ----
+            // ---- 4 Tab Pages ----
             int pageY = headerH;
             int pageH = Math.Max(S(240), ch - headerH - footerH);
-            _pages = new Panel[3];
-            for (int i = 0; i < 3; i++)
+            _pages = new Panel[4];
+            for (int i = 0; i < 4; i++)
             {
                 var pg = new Panel
                 {
@@ -5373,11 +6978,12 @@ namespace DeskPulse
             BuildAppearanceTab(_pages[0], padX, w);
             BuildBehaviorTab(_pages[1], padX, w);
             BuildMetricsTab(_pages[2], padX, w);
+            BuildMoreTab(_pages[3], padX, w);
         }
 
         private void SwitchTab(int idx)
         {
-            _activeTab = Math.Max(0, Math.Min(2, idx));
+            _activeTab = Math.Max(0, Math.Min(3, idx));
             for (int i = 0; i < _pages.Length; i++)
                 _pages[i].Visible = (i == _activeTab);
             _tabs.SetSelectedSilent(_activeTab);
@@ -5737,6 +7343,124 @@ namespace DeskPulse
             }
         }
 
+        private void AddMiniSliderCell(GlasmioCardPanel card, int colX, int rowY, int cellW, int rowH,
+            string title, int min, int max, string suffix, out GlasmioSlider slider, Action<int> onVal)
+        {
+            int lblW = S(66);
+            card.Controls.Add(MakeCardLabel(title, colX, rowY + (rowH - S(22)) / 2, lblW, S(22), false, false));
+            slider = new GlasmioSlider(_s)
+            {
+                Location = new Point(colX + lblW, rowY + (rowH - S(24)) / 2),
+                Size = new Size(cellW - lblW, S(24)),
+                Minimum = min,
+                Maximum = max,
+                Suffix = suffix,
+                AccessibleName = title
+            };
+            var cap = slider;
+            slider.ValueChanged += (s, e) => { if (_loading) return; onVal(cap.Value); _mgr.PreviewVisualFast(); };
+            slider.ValueCommitted += (s, e) => { if (_loading) return; onVal(cap.Value); _mgr.SaveConfig(); };
+            card.Controls.Add(slider);
+        }
+
+        private void BuildMoreTab(Panel page, int padX, int w)
+        {
+            int y = S(10);
+            AddSection(page, "阈值告警（气泡通知与边框红闪）", padX, y, w);
+            y += S(17);
+            int r0 = S(36), rs = S(38), rf = S(40);
+            int alertH = r0 + rs * 3 + rf;
+            var aCard = AddCard(page, padX, y, w, alertH, new[] { r0, r0 + rs, r0 + rs * 2, r0 + rs * 3 });
+
+            AddTwoColSwitchRow(aCard, 0, r0, w,
+                "启用阈值告警", out _swAlertEn, (s, e) => { if (_loading) return; _mgr.Config.AlertEnabled = _swAlertEn.Checked; _mgr.SaveConfig(); },
+                "超限边框红闪（3次）", out _swAlertFlash, (s, e) => { if (_loading) return; _mgr.Config.AlertFlash = _swAlertFlash.Checked; _mgr.SaveConfig(); });
+
+            int gap = S(18);
+            int half = (w - S(28) - gap) / 2;
+            int lx = S(14), rx = S(14) + half + gap;
+
+            AddMiniSliderCell(aCard, lx, r0, half, rs, "CPU ≥", 50, 100, "%", out _slAlertCpu, v => _mgr.Config.AlertCpu = v);
+            AddMiniSliderCell(aCard, rx, r0, half, rs, "内存 ≥", 50, 100, "%", out _slAlertRam, v => _mgr.Config.AlertRam = v);
+            AddMiniSliderCell(aCard, lx, r0 + rs, half, rs, "GPU ≥", 50, 105, "°C", out _slAlertGpu, v => _mgr.Config.AlertGpuTemp = v);
+            AddMiniSliderCell(aCard, rx, r0 + rs, half, rs, "系统盘 ≥", 60, 99, "%", out _slAlertDisk, v => _mgr.Config.AlertDisk = v);
+            AddMiniSliderCell(aCard, lx, r0 + rs * 2, half, rs, "低电 ≤", 5, 50, "%", out _slAlertBat, v => _mgr.Config.AlertBattery = v);
+            AddMiniSliderCell(aCard, rx, r0 + rs * 2, half, rs, "冷却", 1, 60, "m", out _slAlertCd, v => _mgr.Config.AlertCooldownMin = v);
+
+            int fY = r0 + rs * 3;
+            aCard.Controls.Add(MakeCardLabel("夜间静默（23:00–08:00 不弹气泡）", lx, fY + (rf - S(22)) / 2, w - S(204), S(22), false, false));
+            _swQuiet = new GlasmioSwitch(_s) { Location = new Point(w - S(14) - S(112) - S(10) - S(46), fY + (rf - S(26)) / 2), Size = new Size(S(46), S(26)), AccessibleName = "夜间静默时段" };
+            _swQuiet.CheckedChanged += (s, e) =>
+            {
+                if (_loading) return;
+                if (_swQuiet.Checked) { _mgr.Config.QuietStart = 23; _mgr.Config.QuietEnd = 8; }
+                else { _mgr.Config.QuietStart = 0; _mgr.Config.QuietEnd = 0; }
+                _mgr.SaveConfig();
+            };
+            aCard.Controls.Add(_swQuiet);
+
+            _btnTestAlert = new GlasmioButton(_s, "测试告警") { Location = new Point(w - S(14) - S(104), fY + (rf - S(26)) / 2), Size = new Size(S(104), S(26)), AccessibleName = "发送测试告警" };
+            _btnTestAlert.Click += (s, e) => _mgr.SendTestAlert();
+            aCard.Controls.Add(_btnTestAlert);
+
+            y += alertH + S(11);
+
+            AddSection(page, "贴边自动收起与全局热键", padX, y, w);
+            y += S(17);
+            int ch1 = S(38), ch2 = S(36), ch3 = S(30);
+            var hCard = AddCard(page, padX, y, w, ch1 + ch2 + ch3, new[] { ch1, ch1 + ch2 });
+
+            hCard.Controls.Add(MakeCardLabel("贴边自动收起（悬停展开）", lx, (ch1 - S(22)) / 2, half - S(52), S(22), false, false));
+            _swCollapse = new GlasmioSwitch(_s) { Location = new Point(lx + half - S(46), (ch1 - S(26)) / 2), Size = new Size(S(46), S(26)), AccessibleName = "贴边自动收起" };
+            _swCollapse.CheckedChanged += (s, e) =>
+            {
+                if (_loading) return;
+                _mgr.Config.EdgeCollapse = _swCollapse.Checked;
+                _mgr.RefreshCollapseState();
+            };
+            hCard.Controls.Add(_swCollapse);
+            AddMiniSliderCell(hCard, rx, 0, half, ch1, "延时(ms)", 200, 2000, "", out _slCollapseDelay, v => _mgr.Config.CollapseDelayMs = v);
+
+            hCard.Controls.Add(MakeCardLabel("启用全局热键", lx, ch1 + (ch2 - S(22)) / 2, half - S(52), S(22), false, false));
+            _swHotkey = new GlasmioSwitch(_s) { Location = new Point(lx + half - S(46), ch1 + (ch2 - S(26)) / 2), Size = new Size(S(46), S(26)), AccessibleName = "启用全局热键" };
+            _swHotkey.CheckedChanged += (s, e) =>
+            {
+                if (_loading) return;
+                _mgr.Config.HotkeyEnabled = _swHotkey.Checked;
+                _mgr.SyncHotKeys();
+                _mgr.SaveConfig();
+            };
+            hCard.Controls.Add(_swHotkey);
+            hCard.Controls.Add(MakeCardLabel("Ctrl+Alt+D 显隐 · Ctrl+Alt+T 穿透", rx, ch1 + (ch2 - S(22)) / 2, half, S(22), false, true));
+
+            hCard.Controls.Add(MakeCardLabel("悬停显示历史曲线", lx, ch1 + ch2 + (ch3 - S(22)) / 2, half - S(52), S(22), false, false));
+            _swHoverChart = new GlasmioSwitch(_s) { Location = new Point(lx + half - S(46), ch1 + ch2 + (ch3 - S(26)) / 2), Size = new Size(S(46), S(26)), AccessibleName = "悬停显示历史曲线" };
+            _swHoverChart.CheckedChanged += (s, e) =>
+            {
+                if (_loading) return;
+                _mgr.Config.HoverChartEnabled = _swHoverChart.Checked;
+                if (!_mgr.Config.HoverChartEnabled) _mgr.HideHoverChart(true);
+                _mgr.SaveConfig();
+            };
+            hCard.Controls.Add(_swHoverChart);
+            hCard.Controls.Add(MakeCardLabel("滚轮切 1m/10m/1h · 单击固定窗口", rx, ch1 + ch2 + (ch3 - S(22)) / 2, half, S(22), false, true));
+
+            y += ch1 + ch2 + ch3 + S(11);
+
+            AddSection(page, "版本与更新", padX, y, w);
+            y += S(17);
+            int uh = S(46);
+            var uCard = AddCard(page, padX, y, w, uh, null);
+            uCard.Controls.Add(MakeCardLabel("自动检查更新（每日一次） · 当前 v" + DeskManager.AppVersion, lx, (uh - S(22)) / 2, w - S(204), S(22), false, false));
+            _swAutoUpdate = new GlasmioSwitch(_s) { Location = new Point(w - S(14) - S(112) - S(10) - S(46), (uh - S(26)) / 2), Size = new Size(S(46), S(26)), AccessibleName = "自动检查更新" };
+            _swAutoUpdate.CheckedChanged += (s, e) => { if (_loading) return; _mgr.Config.AutoCheckUpdate = _swAutoUpdate.Checked; _mgr.SaveConfig(); };
+            uCard.Controls.Add(_swAutoUpdate);
+
+            _btnCheckUpdate = new GlasmioButton(_s, "立即检查") { Location = new Point(w - S(14) - S(104), (uh - S(28)) / 2), Size = new Size(S(104), S(28)), AccessibleName = "立即检查更新" };
+            _btnCheckUpdate.Click += (s, e) => _mgr.CheckForUpdates(true);
+            uCard.Controls.Add(_btnCheckUpdate);
+        }
+
         private void MoveMetric(int delta)
         {
             int idx = _metricList.SelectedIndex;
@@ -5786,6 +7510,24 @@ namespace DeskPulse
             _swAutoContrast.SetCheckedSilent(c.AutoContrastText);
             _contrastSeg.SetSelectedSilent(c.ContrastMode == "invert" ? 1 : 0);
             _contrastSeg.Enabled = c.AutoContrastText;
+
+            if (_swAlertEn != null)
+            {
+                _swAlertEn.SetCheckedSilent(c.AlertEnabled);
+                _swAlertFlash.SetCheckedSilent(c.AlertFlash);
+                _swQuiet.SetCheckedSilent(c.QuietStart != c.QuietEnd);
+                _slAlertCpu.Value = Math.Max(50, Math.Min(100, c.AlertCpu));
+                _slAlertRam.Value = Math.Max(50, Math.Min(100, c.AlertRam));
+                _slAlertGpu.Value = Math.Max(50, Math.Min(105, c.AlertGpuTemp));
+                _slAlertDisk.Value = Math.Max(60, Math.Min(99, c.AlertDisk));
+                _slAlertBat.Value = Math.Max(5, Math.Min(50, c.AlertBattery));
+                _slAlertCd.Value = Math.Max(1, Math.Min(60, c.AlertCooldownMin));
+                _swCollapse.SetCheckedSilent(c.EdgeCollapse);
+                _slCollapseDelay.Value = Math.Max(200, Math.Min(2000, c.CollapseDelayMs));
+                _swHotkey.SetCheckedSilent(c.HotkeyEnabled);
+                _swHoverChart.SetCheckedSilent(c.HoverChartEnabled);
+                _swAutoUpdate.SetCheckedSilent(c.AutoCheckUpdate);
+            }
             _loading = false;
             RefreshMetrics();
         }
@@ -5984,16 +7726,985 @@ namespace DeskPulse
     }
 
     // =========================================================================
+    // Feature 1: Threshold Alert Engine (hysteresis + per-metric cooldown + quiet hours)
+    // =========================================================================
+    class AlertEngine
+    {
+        private class RuleState
+        {
+            public bool Active;
+            public DateTime LastSent = DateTime.MinValue;
+        }
+        private readonly Dictionary<string, RuleState> _states = new Dictionary<string, RuleState>();
+
+        private RuleState State(string key)
+        {
+            RuleState s;
+            if (!_states.TryGetValue(key, out s)) { s = new RuleState(); _states[key] = s; }
+            return s;
+        }
+
+        private static bool IsQuietHour(AppConfig cfg)
+        {
+            if (cfg.QuietStart == cfg.QuietEnd) return false;
+            int h = DateTime.Now.Hour;
+            if (cfg.QuietStart > cfg.QuietEnd) return h >= cfg.QuietStart || h < cfg.QuietEnd;
+            return h >= cfg.QuietStart && h < cfg.QuietEnd;
+        }
+
+        public List<string> Evaluate(TelemetrySnapshot snap, AppConfig cfg, out bool anyFlash)
+        {
+            anyFlash = false;
+            var alerts = new List<string>();
+            if (!cfg.AlertEnabled || snap == null) return alerts;
+
+            bool quiet = IsQuietHour(cfg);
+            DateTime now = DateTime.UtcNow;
+            double cdMin = Math.Max(1, cfg.AlertCooldownMin);
+
+            CheckHigh("cpu", "CPU 占用", snap.CpuUsage, cfg.AlertCpu, cfg.AlertCpu - 5, "%", now, cdMin, quiet, alerts, ref anyFlash);
+            CheckHigh("ram", "内存占用", snap.RamPercent, cfg.AlertRam, cfg.AlertRam - 5, "%", now, cdMin, quiet, alerts, ref anyFlash);
+            if (snap.GpuTemp > 0f)
+                CheckHigh("gpu_temp", "GPU 温度", snap.GpuTemp, cfg.AlertGpuTemp, cfg.AlertGpuTemp - 5, "°C", now, cdMin, quiet, alerts, ref anyFlash);
+            if (snap.DiskTotalGB > 0f)
+            {
+                float usedPct = Math.Max(0f, Math.Min(100f, (1f - snap.DiskFreeGB / snap.DiskTotalGB) * 100f));
+                CheckHigh("disk", "系统盘 C: 已用", usedPct, cfg.AlertDisk, cfg.AlertDisk - 5, "%", now, cdMin, quiet, alerts, ref anyFlash);
+            }
+            // Only alert low battery when genuinely running on battery (guard against desktops reporting 255/AC)
+            if (!snap.IsAC && snap.BatteryPercent > 0 && snap.BatteryPercent <= 100)
+                CheckLow("battery", "电池电量", snap.BatteryPercent, cfg.AlertBattery, cfg.AlertBattery + 5, "%", now, cdMin, quiet, alerts, ref anyFlash);
+
+            return alerts;
+        }
+
+        private void CheckHigh(string key, string label, float val, float trigger, float reset, string unit,
+            DateTime now, double cdMin, bool quiet, List<string> alerts, ref bool anyFlash)
+        {
+            var st = State(key);
+            if (st.Active)
+            {
+                if (val < reset) st.Active = false;
+                return;
+            }
+            if (val >= trigger)
+            {
+                st.Active = true;
+                if ((now - st.LastSent).TotalMinutes >= cdMin)
+                {
+                    st.LastSent = now;
+                    anyFlash = true;
+                    if (!quiet) alerts.Add(string.Format("{0} 达到 {1:0}{2}（阈值 {3:0}{2}）", label, val, unit, trigger));
+                }
+            }
+        }
+
+        private void CheckLow(string key, string label, float val, float trigger, float reset, string unit,
+            DateTime now, double cdMin, bool quiet, List<string> alerts, ref bool anyFlash)
+        {
+            var st = State(key);
+            if (st.Active)
+            {
+                if (val >= reset) st.Active = false;
+                return;
+            }
+            if (val <= trigger)
+            {
+                st.Active = true;
+                if ((now - st.LastSent).TotalMinutes >= cdMin)
+                {
+                    st.LastSent = now;
+                    anyFlash = true;
+                    if (!quiet) alerts.Add(string.Format("{0} 仅剩 {1:0}{2}（阈值 {3:0}{2}）", label, val, unit, trigger));
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // Feature 2: Glasmio-Styled Long-Term History Chart Popup (1m / 10m / 1h)
+    // =========================================================================
+    class HistoryChartForm : Form
+    {
+        private readonly TelemetryService _telem;
+        private readonly DeskManager _mgr;
+        private readonly float _s;
+        private GlasmioConsoleTokens _t;
+        private string _metric;
+        private int _windowSec = 600; // default 10 min
+        private GlasmioSegmentedControl _rangeSeg;
+        private Label _titleLbl, _subLbl;
+        private GlasmioCardPanel _kpiCard, _chartCard;
+        private Panel _plotPanel;
+        private Label _lblCur, _lblPeak, _lblAvg, _lblSamples;
+        private readonly System.Windows.Forms.Timer _refreshTimer;
+        private MetricHistoryDump _dump;
+
+        public HistoryChartForm(DeskManager mgr, TelemetryService telem, string metric)
+        {
+            _mgr = mgr;
+            _telem = telem;
+            _metric = metric;
+            using (var g = CreateGraphics()) _s = Math.Max(1f, g.DpiX / 96f);
+            _t = GlasmioConsoleTokens.FromTheme(_mgr.Config.Theme);
+
+            Text = "DeskPulse 历史曲线";
+            FormBorderStyle = FormBorderStyle.Sizable;
+            MinimumSize = new Size(S(460), S(320));
+            Size = new Size(S(660), S(410));
+            StartPosition = FormStartPosition.CenterScreen;
+            AutoScaleMode = AutoScaleMode.None;
+            DoubleBuffered = true;
+            KeyPreview = true;
+
+            BuildUI();
+            ApplyTheme();
+            ReloadData();
+
+            _refreshTimer = new System.Windows.Forms.Timer { Interval = 1000 };
+            _refreshTimer.Tick += (s, e) => ReloadData();
+            _refreshTimer.Start();
+        }
+
+        private int S(float v) { return (int)Math.Round(v * _s); }
+
+        public void SetMetric(string metric)
+        {
+            _metric = metric;
+            ReloadData();
+        }
+
+        public void SyncTheme()
+        {
+            if (IsDisposed) return;
+            _t = GlasmioConsoleTokens.FromTheme(_mgr.Config.Theme);
+            ApplyTheme();
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Native.ApplyTitleBarMode(Handle, _t.IsDark);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Escape) { Close(); e.Handled = true; }
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            _refreshTimer.Stop();
+            _refreshTimer.Dispose();
+            base.OnFormClosing(e);
+        }
+
+        private void BuildUI()
+        {
+            int pad = S(16);
+            int cw = ClientSize.Width;
+            int w = cw - pad * 2;
+
+            _titleLbl = new Label
+            {
+                Location = new Point(pad, S(12)),
+                Size = new Size(w - S(230), S(26)),
+                Font = new Font("Microsoft YaHei UI", S(16.5f), FontStyle.Bold, GraphicsUnit.Pixel),
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            Controls.Add(_titleLbl);
+
+            _subLbl = new Label
+            {
+                Location = new Point(pad, S(38)),
+                Size = new Size(w - S(230), S(16)),
+                Font = new Font("Microsoft YaHei UI", S(10f), FontStyle.Regular, GraphicsUnit.Pixel),
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            Controls.Add(_subLbl);
+
+            _rangeSeg = new GlasmioSegmentedControl(_s, new[] { "1 分钟", "10 分钟", "1 小时" })
+            {
+                Location = new Point(cw - pad - S(220), S(16)),
+                Size = new Size(S(220), S(28)),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                AccessibleName = "时间范围"
+            };
+            _rangeSeg.SetSelectedSilent(1);
+            _rangeSeg.SelectedIndexChanged += (s, e) =>
+            {
+                int[] secs = new[] { 60, 600, 3600 };
+                _windowSec = secs[_rangeSeg.SelectedIndex];
+                ReloadData();
+            };
+            Controls.Add(_rangeSeg);
+
+            _kpiCard = new GlasmioCardPanel
+            {
+                Location = new Point(pad, S(62)),
+                Size = new Size(w, S(48)),
+                RadiusPx = S(14),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+            };
+            var mf = new Font("Cascadia Mono", S(12f), FontStyle.Bold, GraphicsUnit.Pixel);
+            var sf = new Font("Microsoft YaHei UI", S(10f), FontStyle.Regular, GraphicsUnit.Pixel);
+            _lblCur = new Label { Location = new Point(S(14), S(12)), Size = new Size(S(150), S(24)), Font = mf, TextAlign = ContentAlignment.MiddleLeft };
+            _lblPeak = new Label { Location = new Point(S(172), S(12)), Size = new Size(S(150), S(24)), Font = mf, TextAlign = ContentAlignment.MiddleLeft };
+            _lblAvg = new Label { Location = new Point(S(330), S(12)), Size = new Size(S(150), S(24)), Font = mf, TextAlign = ContentAlignment.MiddleLeft };
+            _lblSamples = new Label { Location = new Point(w - S(130), S(14)), Size = new Size(S(116), S(20)), Font = sf, TextAlign = ContentAlignment.MiddleRight, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            _kpiCard.Controls.Add(_lblCur);
+            _kpiCard.Controls.Add(_lblPeak);
+            _kpiCard.Controls.Add(_lblAvg);
+            _kpiCard.Controls.Add(_lblSamples);
+            Controls.Add(_kpiCard);
+
+            int chartY = S(120);
+            int chartH = Math.Max(S(140), ClientSize.Height - chartY - pad);
+            _chartCard = new GlasmioCardPanel
+            {
+                Location = new Point(pad, chartY),
+                Size = new Size(w, chartH),
+                RadiusPx = S(16),
+                Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right
+            };
+            _plotPanel = new DoubleBufferedPanel
+            {
+                Location = new Point(S(12), S(12)),
+                Size = new Size(w - S(24), chartH - S(24)),
+                Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right
+            };
+            _plotPanel.Paint += PlotPanel_Paint;
+            _chartCard.Controls.Add(_plotPanel);
+            Controls.Add(_chartCard);
+        }
+
+        private class DoubleBufferedPanel : Panel
+        {
+            public DoubleBufferedPanel()
+            {
+                SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            }
+        }
+
+        private void ApplyTheme()
+        {
+            BackColor = _t.GroupedBg;
+            if (IsHandleCreated) Native.ApplyTitleBarMode(Handle, _t.IsDark);
+            _titleLbl.ForeColor = _t.TextPrimary; _titleLbl.BackColor = _t.GroupedBg;
+            _subLbl.ForeColor = _t.TextSecondary; _subLbl.BackColor = _t.GroupedBg;
+            _rangeSeg.SetTokens(_t, _t.GroupedBg);
+            _kpiCard.SetTokens(_t);
+            _chartCard.SetTokens(_t);
+            _lblCur.ForeColor = _t.Accent; _lblCur.BackColor = _t.CardBg;
+            _lblPeak.ForeColor = _t.TextPrimary; _lblPeak.BackColor = _t.CardBg;
+            _lblAvg.ForeColor = _t.TextSecondary; _lblAvg.BackColor = _t.CardBg;
+            _lblSamples.ForeColor = _t.TextSecondary; _lblSamples.BackColor = _t.CardBg;
+            _plotPanel.BackColor = _t.CardBg;
+            _plotPanel.Invalidate();
+        }
+
+        private void ReloadData()
+        {
+            _dump = _telem.GetHistory(_metric, _windowSec);
+            string title = _dump.IsDual ? "网络速率" : _dump.Label;
+            Text = "DeskPulse 历史曲线 · " + title;
+            _titleLbl.Text = title;
+            _subLbl.Text = _dump.IsDual ? "↓ 下载（实线） / ↑ 上传（虚线） · 按真实时间戳绘制" : "按真实时间戳绘制 · 峰值分桶保真降采样（Esc 关闭）";
+
+            var p = _dump.Primary;
+            if (p != null && p.Length > 0)
+            {
+                float cur = p[p.Length - 1].Val;
+                float peak = p[0].Val;
+                double sum = 0;
+                for (int i = 0; i < p.Length; i++) { if (p[i].Val > peak) peak = p[i].Val; sum += p[i].Val; }
+                float avg = (float)(sum / p.Length);
+                string u = _dump.Unit;
+                _lblCur.Text = "当前 " + FmtVal(cur, u);
+                _lblPeak.Text = "峰值 " + FmtVal(peak, u);
+                _lblAvg.Text = "均值 " + FmtVal(avg, u);
+                _lblSamples.Text = p.Length + " 个采样点";
+            }
+            else
+            {
+                _lblCur.Text = "当前 --";
+                _lblPeak.Text = "峰值 --";
+                _lblAvg.Text = "均值 --";
+                _lblSamples.Text = _metric == "fps" ? "等待 3D 画面" : "采样累积中...";
+            }
+            _plotPanel.Invalidate();
+        }
+
+        internal static string FmtVal(float v, string unit)
+        {
+            if (unit == "KB/s")
+            {
+                if (v >= 1024f) return (v / 1024f).ToString("0.0") + " MB/s";
+                return v.ToString("0") + " KB/s";
+            }
+            if (unit == "W") return v.ToString("0.0") + " W";
+            return Math.Round(v).ToString("0") + unit;
+        }
+
+        private void PlotPanel_Paint(object sender, PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            g.Clear(_t.CardBg);
+
+            int pw = _plotPanel.Width, ph = _plotPanel.Height;
+            int padL = _dump != null && _dump.Unit == "KB/s" ? S(72) : S(52);
+            int padR = S(14), padT = S(14), padB = S(24);
+            var area = new RectangleF(padL, padT, Math.Max(40, pw - padL - padR), Math.Max(40, ph - padT - padB));
+
+            if (_dump == null || _dump.Primary == null || _dump.Primary.Length == 0)
+            {
+                using (var f = new Font("Microsoft YaHei UI", S(12f), FontStyle.Regular, GraphicsUnit.Pixel))
+                using (var b = new SolidBrush(_t.TextSecondary))
+                    g.DrawString(_metric == "fps" ? "当前无活跃 3D 画面或未以管理员运行 PresentMon" : "正在采集历史数据，稍候片刻即可呈现曲线...", f, b, area, Gfx.FmtCenter);
+                return;
+            }
+
+            float maxV = _dump.FixedMax;
+            if (maxV <= 0f)
+            {
+                maxV = 10f;
+                for (int i = 0; i < _dump.Primary.Length; i++) if (_dump.Primary[i].Val > maxV) maxV = _dump.Primary[i].Val;
+                if (_dump.IsDual && _dump.Secondary != null)
+                    for (int i = 0; i < _dump.Secondary.Length; i++) if (_dump.Secondary[i].Val > maxV) maxV = _dump.Secondary[i].Val;
+                maxV *= 1.18f;
+            }
+
+            // Grid lines + Y-axis labels
+            using (var gp = new Pen(_t.IsDark ? Color.FromArgb(26, 255, 255, 255) : Color.FromArgb(22, 0, 0, 0), 1f))
+            using (var lf = new Font("Cascadia Mono", S(9.5f), FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var lb = new SolidBrush(_t.TextSecondary))
+            {
+                gp.DashStyle = DashStyle.Dash;
+                for (int i = 0; i <= 4; i++)
+                {
+                    float frac = i / 4f;
+                    float y = area.Bottom - frac * area.Height;
+                    g.DrawLine(gp, area.Left, y, area.Right, y);
+                    string txt = FmtVal(maxV * frac, _dump.Unit);
+                    g.DrawString(txt, lf, lb, new RectangleF(0, y - S(9), padL - S(7), S(18)), Gfx.FmtFarCenterNoWrap);
+                }
+
+                // X-axis time labels
+                string leftLbl = _windowSec >= 3600 ? "-1 小时" : (_windowSec >= 600 ? "-10 分钟" : "-1 分钟");
+                string midLbl = _windowSec >= 3600 ? "-30 分钟" : (_windowSec >= 600 ? "-5 分钟" : "-30 秒");
+                g.DrawString(leftLbl, lf, lb, new RectangleF(area.Left, area.Bottom + S(5), S(80), S(16)), Gfx.FmtMidEllipsisNoWrap);
+                g.DrawString(midLbl, lf, lb, new RectangleF(area.Left + area.Width * 0.5f - S(40), area.Bottom + S(5), S(80), S(16)), Gfx.FmtCenterNoWrap);
+                g.DrawString("现在", lf, lb, new RectangleF(area.Right - S(60), area.Bottom + S(5), S(60), S(16)), Gfx.FmtFarCenterNoWrap);
+            }
+
+            long startSec = _dump.NowSec - _windowSec;
+            if (_dump.IsDual && _dump.Secondary != null && _dump.Secondary.Length > 0)
+                DrawTimeSeries(g, area, _dump.Secondary, startSec, _windowSec, maxV, _t.TextSecondary, true, false);
+            DrawTimeSeries(g, area, _dump.Primary, startSec, _windowSec, maxV, _t.Accent, false, true);
+        }
+
+        internal static void DrawTimeSeries(Graphics g, RectangleF area, HistoryPoint[] pts, long startSec, int winSec,
+            float maxV, Color color, bool dashed, bool fillArea)
+        {
+            if (pts == null || pts.Length == 0 || winSec <= 0) return;
+
+            // Min/max pixel-column bucket downsampling to preserve spikes!
+            int cols = Math.Max(4, Math.Min(1000, (int)Math.Ceiling(area.Width)));
+            var has = new bool[cols];
+            var minY = new float[cols];
+            var maxY = new float[cols];
+            var lastY = new float[cols];
+            var colX = new float[cols];
+
+            for (int i = 0; i < pts.Length; i++)
+            {
+                float t = (float)(pts[i].Sec - startSec) / winSec;
+                if (t < 0f || t > 1f) continue;
+                int c = Math.Max(0, Math.Min(cols - 1, (int)(t * (cols - 1))));
+                float ny = Math.Max(0f, Math.Min(1f, pts[i].Val / maxV));
+                float py = area.Bottom - ny * area.Height;
+                if (!has[c])
+                {
+                    has[c] = true; minY[c] = py; maxY[c] = py; lastY[c] = py; colX[c] = area.Left + t * area.Width;
+                }
+                else
+                {
+                    if (py < minY[c]) minY[c] = py;
+                    if (py > maxY[c]) maxY[c] = py;
+                    lastY[c] = py;
+                }
+            }
+
+            var linePts = new List<PointF>();
+            for (int c = 0; c < cols; c++)
+            {
+                if (!has[c]) continue;
+                float x = colX[c];
+                if (Math.Abs(maxY[c] - minY[c]) > 1.2f)
+                {
+                    linePts.Add(new PointF(x, maxY[c]));
+                    linePts.Add(new PointF(x, minY[c]));
+                }
+                else
+                {
+                    linePts.Add(new PointF(x, lastY[c]));
+                }
+            }
+            if (linePts.Count == 1)
+            {
+                using (var br = new SolidBrush(color))
+                    g.FillEllipse(br, linePts[0].X - 3f, linePts[0].Y - 3f, 6f, 6f);
+                return;
+            }
+            if (linePts.Count < 2) return;
+
+            if (fillArea && !dashed)
+            {
+                var poly = new List<PointF>(linePts.Count + 2);
+                poly.Add(new PointF(linePts[0].X, area.Bottom));
+                poly.AddRange(linePts);
+                poly.Add(new PointF(linePts[linePts.Count - 1].X, area.Bottom));
+                using (var fill = new LinearGradientBrush(new PointF(0, area.Top), new PointF(0, area.Bottom),
+                    Gfx.WithAlpha(color, 72), Gfx.WithAlpha(color, 4)))
+                    g.FillPolygon(fill, poly.ToArray());
+            }
+
+            using (var pen = new Pen(dashed ? Gfx.WithAlpha(color, 185) : color, dashed ? 1.5f : 2.0f))
+            {
+                pen.LineJoin = LineJoin.Round;
+                pen.StartCap = LineCap.Round;
+                pen.EndCap = LineCap.Round;
+                if (dashed) pen.DashStyle = DashStyle.Dash;
+                g.DrawLines(pen, linePts.ToArray());
+            }
+
+            var last = linePts[linePts.Count - 1];
+            using (var halo = new SolidBrush(Gfx.WithAlpha(color, 70)))
+            using (var dot = new SolidBrush(color))
+            {
+                g.FillEllipse(halo, last.X - 6f, last.Y - 6f, 12f, 12f);
+                g.FillEllipse(dot, last.X - 3f, last.Y - 3f, 6f, 6f);
+            }
+        }
+    }
+
+    // =========================================================================
+    // Feature 2b: Non-Activating, Click-Through Frosted Hover History Popup
+    // (ZERO background capture — uses frosted theme approximation + atomic ULW fade/slide!)
+    // =========================================================================
+    class HoverHistoryPopup : Form
+    {
+        private readonly DeskManager _mgr;
+        private readonly TelemetryService _telem;
+        private Bitmap _bmp;
+        private Graphics _g;
+        private IntPtr _screenDc;
+        private string _metric = "";
+        private Rectangle _anchorScreen;
+        private string _layoutMode = "vertical";
+        private ThemeTokens _theme;
+        private TelemetrySnapshot _snap;
+        private MetricHistoryDump _dump;
+        private int _windowSec = 600;
+        private int _caretSide; // 0=none, 1=left, 2=right, 3=top, 4=bottom
+        private float _caretPos;
+        private float _alpha;
+        private float _targetAlpha;
+        private PointF _curPos, _targetPos;
+        private bool _hasPos;
+        private bool _isShown;
+        private readonly System.Windows.Forms.Timer _animTimer;
+        private DateTime _lastTick = DateTime.UtcNow;
+
+        private const int Pad = 8; // outer shadow margin inside layered bitmap
+        private const int Gap = 10;
+
+        public bool IsPopupVisible { get { return _isShown || _targetAlpha > 0f; } }
+
+        public HoverHistoryPopup(DeskManager mgr, TelemetryService telem)
+        {
+            _mgr = mgr;
+            _telem = telem;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, false);
+
+            _animTimer = new System.Windows.Forms.Timer { Interval = 16 };
+            _animTimer.Tick += (s, e) => StepFadeSlide();
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                // Click-through + non-activating + layered + tool window (never steals focus or triggers MouseLeave flicker!)
+                cp.ExStyle |= Native.WS_EX_LAYERED | Native.WS_EX_TOOLWINDOW | Native.WS_EX_TRANSPARENT | Native.WS_EX_NOACTIVATE;
+                return cp;
+            }
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _animTimer.Stop();
+                _animTimer.Dispose();
+                if (_g != null) { _g.Dispose(); _g = null; }
+                if (_bmp != null) { _bmp.Dispose(); _bmp = null; }
+                if (_screenDc != IntPtr.Zero) { Native.ReleaseDC(IntPtr.Zero, _screenDc); _screenDc = IntPtr.Zero; }
+            }
+            base.Dispose(disposing);
+        }
+
+        private Size DesiredSize()
+        {
+            float fs = Math.Max(0.90f, Math.Min(1.28f, 1f + (_mgr.Config.FontScale / 100f - 1f) * 0.45f));
+            int w = Math.Max(310, Math.Min(420, (int)Math.Round(348 * fs)));
+            int h = Math.Max(198, Math.Min(258, (int)Math.Round(218 * fs)));
+            return new Size(w + Pad * 2, h + Pad * 2);
+        }
+
+        private Point ComputeAnchorPos(Size sz, Rectangle cellScreen, Rectangle panelScreen, string layoutMode, out int caretSide, out float caretPos)
+        {
+            var center = new Point(cellScreen.Left + cellScreen.Width / 2, cellScreen.Top + cellScreen.Height / 2);
+            var wa = Screen.FromPoint(center).WorkingArea;
+            int cw = sz.Width - Pad * 2;
+            int ch = sz.Height - Pad * 2;
+            int x, y;
+            caretSide = 0;
+
+            if (layoutMode == "horizontal")
+            {
+                x = cellScreen.Left + (cellScreen.Width - sz.Width) / 2;
+                int belowSpace = wa.Bottom - panelScreen.Bottom;
+                int aboveSpace = panelScreen.Top - wa.Top;
+                if (belowSpace >= ch + Gap || belowSpace >= aboveSpace)
+                {
+                    y = panelScreen.Bottom + Gap - Pad;
+                    caretSide = 3; // top edge pointing up to panel
+                }
+                else
+                {
+                    y = panelScreen.Top - sz.Height - Gap + Pad;
+                    caretSide = 4; // bottom edge pointing down to panel
+                }
+                x = Math.Max(wa.Left + 4 - Pad, Math.Min(wa.Right - sz.Width - 4 + Pad, x));
+                caretPos = Math.Max(22f, Math.Min(cw - 22f, center.X - (x + Pad)));
+            }
+            else
+            {
+                y = cellScreen.Top + (cellScreen.Height - sz.Height) / 2;
+                int rightSpace = wa.Right - panelScreen.Right;
+                int leftSpace = panelScreen.Left - wa.Left;
+                if (rightSpace >= cw + Gap || rightSpace >= leftSpace)
+                {
+                    x = panelScreen.Right + Gap - Pad;
+                    caretSide = 1; // left edge pointing left to panel
+                }
+                else
+                {
+                    x = panelScreen.Left - sz.Width - Gap + Pad;
+                    caretSide = 2; // right edge pointing right to panel
+                }
+                y = Math.Max(wa.Top + 4 - Pad, Math.Min(wa.Bottom - sz.Height - 4 + Pad, y));
+                caretPos = Math.Max(22f, Math.Min(ch - 22f, center.Y - (y + Pad)));
+            }
+            x = Math.Max(wa.Left - Pad + 2, Math.Min(wa.Right - sz.Width + Pad - 2, x));
+            y = Math.Max(wa.Top - Pad + 2, Math.Min(wa.Bottom - sz.Height + Pad - 2, y));
+            return new Point(x, y);
+        }
+
+        public void ShowOrMove(string metric, Rectangle cellScreen, Rectangle panelScreen, string layoutMode, ThemeTokens resolvedTheme, TelemetrySnapshot snap)
+        {
+            if (string.IsNullOrEmpty(metric) || metric == "clock") { HideImmediate(); return; }
+            _metric = metric;
+            _anchorScreen = cellScreen;
+            _layoutMode = layoutMode;
+            _theme = resolvedTheme;
+            _snap = snap;
+            _windowSec = Math.Max(60, _mgr.Config.HoverChartRangeMin * 60);
+            _dump = _telem.GetHistory(metric, _windowSec);
+            TopMost = _mgr.Config.TopMost;
+
+            var sz = DesiredSize();
+            var target = ComputeAnchorPos(sz, cellScreen, panelScreen, layoutMode, out _caretSide, out _caretPos);
+            bool reduced = Native.PrefersReducedMotion();
+
+            if (!_isShown || !_hasPos || reduced)
+            {
+                float sx = target.X, sy = target.Y;
+                if (!reduced && !_isShown)
+                {
+                    if (_caretSide == 1) sx -= 6f;
+                    else if (_caretSide == 2) sx += 6f;
+                    else if (_caretSide == 3) sy -= 6f;
+                    else if (_caretSide == 4) sy += 6f;
+                }
+                _curPos = new PointF(sx, sy);
+                _hasPos = true;
+            }
+            _targetPos = new PointF(target.X, target.Y);
+            _targetAlpha = 1f;
+            if (reduced) _alpha = 1f;
+            else if (!_isShown) _alpha = 0.08f;
+
+            // Render FIRST frame completely before showing window (eliminates white/empty flash!)
+            EnsureBuffer(sz.Width, sz.Height);
+            RenderContent(sz.Width, sz.Height);
+            if (!IsHandleCreated) { var _ = Handle; }
+            PushAtomic((int)Math.Round(_curPos.X), (int)Math.Round(_curPos.Y), (byte)Math.Max(0, Math.Min(255, (int)Math.Round(_alpha * 255f))));
+            if (!_isShown)
+            {
+                Native.ShowWindow(Handle, Native.SW_SHOWNOACTIVATE);
+                _isShown = true;
+            }
+            if (!reduced)
+            {
+                _lastTick = DateTime.UtcNow;
+                if (!_animTimer.Enabled) _animTimer.Start();
+            }
+        }
+
+        public void RefreshData(ThemeTokens resolvedTheme, TelemetrySnapshot snap)
+        {
+            if (!_isShown || _targetAlpha <= 0f || string.IsNullOrEmpty(_metric)) return;
+            _theme = resolvedTheme;
+            _snap = snap;
+            _windowSec = Math.Max(60, _mgr.Config.HoverChartRangeMin * 60);
+            _dump = _telem.GetHistory(_metric, _windowSec);
+            var sz = DesiredSize();
+            EnsureBuffer(sz.Width, sz.Height);
+            RenderContent(sz.Width, sz.Height);
+            PushAtomic((int)Math.Round(_curPos.X), (int)Math.Round(_curPos.Y), (byte)Math.Max(0, Math.Min(255, (int)Math.Round(_alpha * 255f))));
+        }
+
+        public void RequestFadeOut()
+        {
+            if (!_isShown) return;
+            if (Native.PrefersReducedMotion()) { HideImmediate(); return; }
+            _targetAlpha = 0f;
+            _lastTick = DateTime.UtcNow;
+            if (!_animTimer.Enabled) _animTimer.Start();
+        }
+
+        public void HideImmediate()
+        {
+            _animTimer.Stop();
+            _targetAlpha = 0f;
+            _alpha = 0f;
+            _hasPos = false;
+            if (_isShown && IsHandleCreated)
+                Hide();
+            _isShown = false;
+        }
+
+        private void StepFadeSlide()
+        {
+            var now = DateTime.UtcNow;
+            float dt = (float)Math.Max(0.008, Math.Min(0.05, (now - _lastTick).TotalSeconds));
+            _lastTick = now;
+
+            bool moving = false;
+            float aRate = _targetAlpha > _alpha ? 9.5f : 11.5f;
+            if (Math.Abs(_alpha - _targetAlpha) > 0.01f)
+            {
+                _alpha += (_targetAlpha - _alpha) * Math.Min(1f, dt * aRate);
+                moving = true;
+            }
+            else _alpha = _targetAlpha;
+
+            if (Math.Abs(_curPos.X - _targetPos.X) > 0.4f || Math.Abs(_curPos.Y - _targetPos.Y) > 0.4f)
+            {
+                float pRate = Math.Min(1f, dt * 15f);
+                _curPos.X += (_targetPos.X - _curPos.X) * pRate;
+                _curPos.Y += (_targetPos.Y - _curPos.Y) * pRate;
+                moving = true;
+            }
+            else _curPos = _targetPos;
+
+            if (_alpha <= 0.01f && _targetAlpha <= 0f)
+            {
+                HideImmediate();
+                return;
+            }
+
+            PushAtomic((int)Math.Round(_curPos.X), (int)Math.Round(_curPos.Y), (byte)Math.Max(0, Math.Min(255, (int)Math.Round(_alpha * 255f))));
+            if (!moving) _animTimer.Stop();
+        }
+
+        private void EnsureBuffer(int w, int h)
+        {
+            if (_bmp != null && _bmp.Width == w && _bmp.Height == h) return;
+            if (_g != null) { _g.Dispose(); _g = null; }
+            if (_bmp != null) { _bmp.Dispose(); _bmp = null; }
+            _bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+            _g = Graphics.FromImage(_bmp);
+            _g.SmoothingMode = SmoothingMode.AntiAlias;
+            _g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            _g.CompositingQuality = CompositingQuality.HighQuality;
+            _g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        }
+
+        private void PushAtomic(int x, int y, byte constAlpha)
+        {
+            if (!IsHandleCreated || _bmp == null) return;
+            IntPtr hBmp = IntPtr.Zero, oldBmp = IntPtr.Zero, tmpDc = IntPtr.Zero;
+            try
+            {
+                if (_screenDc == IntPtr.Zero) _screenDc = Native.GetDC(IntPtr.Zero);
+                tmpDc = Native.CreateCompatibleDC(_screenDc);
+                hBmp = _bmp.GetHbitmap(Color.FromArgb(0));
+                oldBmp = Native.SelectObject(tmpDc, hBmp);
+                var sz = new Native.SIZE(_bmp.Width, _bmp.Height);
+                var src = new Native.POINT(0, 0);
+                var dst = new Native.POINT(x, y);
+                var blend = new Native.BLENDFUNCTION
+                {
+                    BlendOp = Native.AC_SRC_OVER,
+                    SourceConstantAlpha = constAlpha,
+                    AlphaFormat = Native.AC_SRC_ALPHA
+                };
+                Native.UpdateLayeredWindow(Handle, _screenDc, ref dst, ref sz, tmpDc, ref src, 0, ref blend, Native.ULW_ALPHA);
+            }
+            finally
+            {
+                if (oldBmp != IntPtr.Zero) Native.SelectObject(tmpDc, oldBmp);
+                if (hBmp != IntPtr.Zero) Native.DeleteObject(hBmp);
+                if (tmpDc != IntPtr.Zero) Native.DeleteDC(tmpDc);
+            }
+        }
+
+        // Export crisp bitmap for automated visual inspection tests
+        public Bitmap RenderPreviewBitmap(string metric, int width, int height, ThemeTokens th, TelemetrySnapshot snap, MetricHistoryDump dump, int winSec, int caretSide, float caretPos)
+        {
+            _metric = metric; _theme = th; _snap = snap; _dump = dump; _windowSec = winSec; _caretSide = caretSide; _caretPos = caretPos;
+            EnsureBuffer(width, height);
+            RenderContent(width, height);
+            return (Bitmap)_bmp.Clone();
+        }
+
+        private void RenderContent(int w, int h)
+        {
+            var g = _g;
+            g.CompositingMode = CompositingMode.SourceCopy;
+            g.Clear(Color.Transparent);
+            g.CompositingMode = CompositingMode.SourceOver;
+
+            var card = new RectangleF(Pad, Pad, w - Pad * 2, h - Pad * 2);
+            var th = _theme;
+            bool isLight = Gfx.RelativeLuminance(th.CardBg) > 0.5;
+            float r = Math.Min(18f, Math.Max(12f, _mgr.Config.CardRadius * 0.78f));
+
+            // 1) Multi-pass soft outer shadow
+            for (int i = 3; i >= 1; i--)
+            {
+                var sh = new RectangleF(card.X - i * 0.6f, card.Y + i * 1.1f, card.Width + i * 1.2f, card.Height + i * 0.9f);
+                using (var sp = Gfx.RoundRect(sh, r + i * 0.6f))
+                using (var sb = new SolidBrush(Color.FromArgb(isLight ? 16 : 32, 0, 0, 0)))
+                    g.FillPath(sb, sp);
+            }
+
+            // 2) Frosted blur-approximated theme surface (ZERO BitBlt capture!)
+            int bgA = isLight ? 240 : 238;
+            Color bg1 = Color.FromArgb(bgA, th.CardBg.R, th.CardBg.G, th.CardBg.B);
+            Color bg2 = Color.FromArgb(bgA, th.CardBgEnd.R, th.CardBgEnd.G, th.CardBgEnd.B);
+            using (var cp = Gfx.RoundRect(card, r))
+            using (var br = new LinearGradientBrush(card, bg1, bg2, LinearGradientMode.ForwardDiagonal))
+                g.FillPath(br, cp);
+
+            // Directional anchor caret pointing toward the hovered metric cell
+            if (_caretSide > 0)
+            {
+                PointF[] tri = null;
+                float cSz = 6f;
+                if (_caretSide == 1)
+                {
+                    float cy = card.Y + _caretPos;
+                    tri = new[] { new PointF(card.Left - cSz, cy), new PointF(card.Left + 0.5f, cy - cSz), new PointF(card.Left + 0.5f, cy + cSz) };
+                }
+                else if (_caretSide == 2)
+                {
+                    float cy = card.Y + _caretPos;
+                    tri = new[] { new PointF(card.Right + cSz, cy), new PointF(card.Right - 0.5f, cy - cSz), new PointF(card.Right - 0.5f, cy + cSz) };
+                }
+                else if (_caretSide == 3)
+                {
+                    float cx = card.X + _caretPos;
+                    tri = new[] { new PointF(cx, card.Top - cSz), new PointF(cx - cSz, card.Top + 0.5f), new PointF(cx + cSz, card.Top + 0.5f) };
+                }
+                else if (_caretSide == 4)
+                {
+                    float cx = card.X + _caretPos;
+                    tri = new[] { new PointF(cx, card.Bottom + cSz), new PointF(cx - cSz, card.Bottom - 0.5f), new PointF(cx + cSz, card.Bottom - 0.5f) };
+                }
+                if (tri != null)
+                {
+                    using (var tb = new SolidBrush(bg1))
+                    using (var tp = new Pen(Gfx.WithAlpha(th.Border, isLight ? 105 : 155), 1f))
+                    {
+                        g.FillPolygon(tb, tri);
+                        g.DrawLine(tp, tri[0], tri[1]);
+                        g.DrawLine(tp, tri[0], tri[2]);
+                    }
+                }
+            }
+
+            // 3) Subtle top specular glass sheen + crisp border
+            using (var cp = Gfx.RoundRect(card, r))
+            {
+                var st = g.Save();
+                g.SetClip(cp);
+                var sheenR = new RectangleF(card.X, card.Y, card.Width, card.Height * 0.26f);
+                using (var sb = new LinearGradientBrush(sheenR, Color.FromArgb(isLight ? 48 : 16, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), LinearGradientMode.Vertical))
+                    g.FillRectangle(sb, sheenR);
+                g.Restore(st);
+                using (var bp = new Pen(Gfx.WithAlpha(th.Border, isLight ? 115 : 160), 1f))
+                    g.DrawPath(bp, cp);
+                using (var hp = new LinearGradientBrush(new RectangleF(card.X + 18f, card.Y, Math.Max(40f, card.Width - 36f), 1.5f),
+                    Color.FromArgb(0, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), LinearGradientMode.Horizontal))
+                {
+                    hp.InterpolationColors = new ColorBlend(3)
+                    {
+                        Colors = new[] { Color.FromArgb(0, 255, 255, 255), Color.FromArgb(isLight ? 175 : 120, 255, 255, 255), Color.FromArgb(0, 255, 255, 255) },
+                        Positions = new[] { 0f, 0.5f, 1f }
+                    };
+                    using (var hpen = new Pen(hp, 1.1f))
+                        g.DrawLine(hpen, card.X + 18f, card.Y + 1.0f, card.Right - 18f, card.Y + 1.0f);
+                }
+            }
+
+            // 4) Header: vector icon + metric title + range pill (wheel hint)
+            float px = card.X + 14f, py = card.Y + 11f;
+            var iconR = new RectangleF(px, py + 2f, 16f, 16f);
+            VectorIcons.DrawMetric(g, _metric, iconR, th.Accent, _snap);
+            string title = _dump != null ? (_dump.IsDual ? "网络速率" : _dump.Label) : MetricCatalog.Title(_metric);
+            using (var tf = new Font("Microsoft YaHei UI", 12.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var tb = new SolidBrush(th.TextPrimary))
+                g.DrawString(title, tf, tb, new RectangleF(px + 22f, py, card.Width - 135f, 20f), Gfx.FmtMidEllipsisNoWrap);
+
+            string rangeTxt = (_windowSec >= 3600 ? "1 小时" : (_windowSec >= 600 ? "10 分钟" : "1 分钟")) + " · 滚轮";
+            using (var rf = new Font("Microsoft YaHei UI", 10f, FontStyle.Regular, GraphicsUnit.Pixel))
+            {
+                var rsz = g.MeasureString(rangeTxt, rf);
+                float rw = rsz.Width + 14f, rh = 19f;
+                var rr = new RectangleF(card.Right - 14f - rw, py + 1f, rw, rh);
+                using (var rp = Gfx.RoundRect(rr, rh * 0.5f))
+                using (var rb = new SolidBrush(Gfx.WithAlpha(th.Accent, isLight ? 28 : 42)))
+                using (var rtb = new SolidBrush(isLight ? th.TextPrimary : th.Accent2))
+                {
+                    g.FillPath(rb, rp);
+                    g.DrawString(rangeTxt, rf, rtb, rr, Gfx.FmtCenterNoWrap);
+                }
+            }
+
+            // 5) Current value + Peak / Avg / Min stats row
+            float statY = card.Y + 35f;
+            var pts = _dump != null ? _dump.Primary : null;
+            string unit = _dump != null ? _dump.Unit : "";
+            string curTxt = "--", statsTxt = "采样累积中...";
+            if (pts != null && pts.Length > 0)
+            {
+                float cur = pts[pts.Length - 1].Val;
+                float peak = pts[0].Val, min = pts[0].Val;
+                double sum = 0;
+                for (int i = 0; i < pts.Length; i++)
+                {
+                    float v = pts[i].Val;
+                    if (v > peak) peak = v;
+                    if (v < min) min = v;
+                    sum += v;
+                }
+                curTxt = HistoryChartForm.FmtVal(cur, unit);
+                statsTxt = string.Format("峰 {0}   均 {1}   低 {2}",
+                    HistoryChartForm.FmtVal(peak, unit),
+                    HistoryChartForm.FmtVal((float)(sum / pts.Length), unit),
+                    HistoryChartForm.FmtVal(min, unit));
+            }
+            using (var vf = new Font("Cascadia Mono", 20f, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var vb = new SolidBrush(th.TextPrimary))
+                g.DrawString(curTxt, vf, vb, new RectangleF(px, statY, 128f, 26f), Gfx.FmtMidEllipsisNoWrap);
+            using (var sf = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var sb = new SolidBrush(th.TextSecondary))
+                g.DrawString(statsTxt, sf, sb, new RectangleF(px + 116f, statY + 6f, card.Width - 144f, 18f), Gfx.FmtFarCenterNoWrap);
+
+            // 6) Chart area with min/max bucket downsampling + dashed grid + time axis
+            float padL = unit == "KB/s" ? 56f : 38f;
+            var plot = new RectangleF(card.X + 12f + padL, card.Y + 74f, Math.Max(80f, card.Width - 28f - padL), Math.Max(50f, card.Height - 101f));
+            using (var cbg = Gfx.RoundRect(new RectangleF(card.X + 12f, card.Y + 65f, card.Width - 24f, card.Height - 77f), 10f))
+            using (var cb = new SolidBrush(Color.FromArgb(isLight ? 14 : 64, 0, 0, 0)))
+            using (var cpen = new Pen(isLight ? Color.FromArgb(20, 0, 0, 0) : Color.FromArgb(22, 255, 255, 255), 1f))
+            { g.FillPath(cb, cbg); g.DrawPath(cpen, cbg); }
+
+            if (pts == null || pts.Length == 0)
+            {
+                using (var ef = new Font("Microsoft YaHei UI", 11f, FontStyle.Regular, GraphicsUnit.Pixel))
+                using (var eb = new SolidBrush(th.TextSecondary))
+                    g.DrawString(_metric == "fps" ? "等待活跃 3D 画面..." : "正在采集历史数据，稍候呈现曲线", ef, eb, plot, Gfx.FmtCenter);
+                return;
+            }
+
+            float maxV = _dump.FixedMax;
+            if (maxV <= 0f)
+            {
+                maxV = 10f;
+                for (int i = 0; i < pts.Length; i++) if (pts[i].Val > maxV) maxV = pts[i].Val;
+                if (_dump.IsDual && _dump.Secondary != null)
+                    for (int i = 0; i < _dump.Secondary.Length; i++) if (_dump.Secondary[i].Val > maxV) maxV = _dump.Secondary[i].Val;
+                maxV *= 1.18f;
+            }
+
+            using (var gp = new Pen(Gfx.WithAlpha(th.GridLine, isLight ? 60 : 70), 1f))
+            using (var lf = new Font("Cascadia Mono", 9f, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var lb = new SolidBrush(th.TextSecondary))
+            {
+                gp.DashStyle = DashStyle.Dash;
+                for (int i = 0; i <= 2; i++)
+                {
+                    float frac = i / 2f;
+                    float gy = plot.Bottom - frac * plot.Height;
+                    g.DrawLine(gp, plot.Left, gy, plot.Right, gy);
+                    g.DrawString(HistoryChartForm.FmtVal(maxV * frac, unit), lf, lb, new RectangleF(card.X + 10f, gy - 8f, padL - 4f, 16f), Gfx.FmtFarCenterNoWrap);
+                }
+                string lLbl = _windowSec >= 3600 ? "-1h" : (_windowSec >= 600 ? "-10m" : "-1m");
+                string mLbl = _windowSec >= 3600 ? "-30m" : (_windowSec >= 600 ? "-5m" : "-30s");
+                g.DrawString(lLbl, lf, lb, new RectangleF(plot.Left, plot.Bottom + 3f, 50f, 14f), Gfx.FmtMidEllipsisNoWrap);
+                g.DrawString(mLbl, lf, lb, new RectangleF(plot.Left + plot.Width * 0.5f - 25f, plot.Bottom + 3f, 50f, 14f), Gfx.FmtCenterNoWrap);
+                g.DrawString("现在", lf, lb, new RectangleF(plot.Right - 42f, plot.Bottom + 3f, 42f, 14f), Gfx.FmtFarCenterNoWrap);
+            }
+
+            long startSec = _dump.NowSec - _windowSec;
+            if (_dump.IsDual && _dump.Secondary != null && _dump.Secondary.Length > 0)
+                HistoryChartForm.DrawTimeSeries(g, plot, _dump.Secondary, startSec, _windowSec, maxV, th.TextSecondary, true, false);
+            HistoryChartForm.DrawTimeSeries(g, plot, pts, startSec, _windowSec, maxV, th.Accent, false, true);
+        }
+    }
+
+    // =========================================================================
     // Application Manager, Tray & Shared 60fps Animation Loop
     // =========================================================================
     class DeskManager : ApplicationContext
     {
+        public const string AppVersion = "3.1.0";
+        private const string LatestReleaseApi = "https://api.github.com/repos/tstx-wwdz/DeskPulse/releases/latest";
+
         public AppConfig Config;
         private readonly TelemetryService _telem = new TelemetryService();
+        private readonly AlertEngine _alerts = new AlertEngine();
         private readonly DeskPulsePanel _panel;
+        private readonly HoverHistoryPopup _hoverPopup;
+        private HistoryChartForm _historyForm;
+        private string _pendingBalloonUrl;
         private readonly System.Windows.Forms.Timer _pollTimer;
-        private readonly System.Windows.Forms.Timer _animTimer;
-        private readonly System.Windows.Forms.Timer _refractTimer;
+        private readonly System.Windows.Forms.Timer _frameTimer;
+        private bool _animActive;
+        private int _staticFrames;
         private readonly System.Windows.Forms.Timer _previewTimer;
         private readonly System.Windows.Forms.Timer _saveTimer;
         private bool _savePending;
@@ -6032,13 +8743,26 @@ namespace DeskPulse
                 ContextMenuStrip = BuildContextMenu()
             };
             _tray.DoubleClick += (s, e) => BringToFrontSafe();
+            _tray.BalloonTipClicked += (s, e) =>
+            {
+                string url = _pendingBalloonUrl;
+                _pendingBalloonUrl = null;
+                if (!string.IsNullOrEmpty(url))
+                {
+                    try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
+                }
+            };
 
             _telem.SetFpsEnabled(Config.Metrics.Contains("fps"));
             _telem.Poll();
             Thread.Sleep(150);
             _telem.Poll();
             _panel = new DeskPulsePanel(this, _telem.Snapshot());
+            _hoverPopup = new HoverHistoryPopup(this, _telem);
             _panel.Show();
+
+            // Feature 16: Silent daily update check on startup
+            if (Config.AutoCheckUpdate) CheckForUpdates(false);
 
             // Listen for second-instance wake signal so double-clicking exe again focuses existing panel
             try
@@ -6064,25 +8788,58 @@ namespace DeskPulse
             _pollTimer.Tick += (s, e) =>
             {
                 _telem.Poll();
-                _panel.ApplySnap(_telem.Snapshot());
+                var snap = _telem.Snapshot();
+                _panel.ApplySnap(snap);
+                _panel.RefreshHoverChartIfVisible();
+                bool anyFlash;
+                var msgs = _alerts.Evaluate(snap, Config, out anyFlash);
+                if (anyFlash) _panel.TriggerAlertFlash();
+                if (msgs.Count > 0)
+                    NotifyBalloon("DeskPulse 阈值告警", string.Join("；", msgs.ToArray()), ToolTipIcon.Warning, null);
                 KickAnimation();
             };
             _pollTimer.Start();
 
-            _animTimer = new System.Windows.Forms.Timer { Interval = 16 };
-            _animTimer.Tick += (s, e) =>
+            // Unified frame scheduler: drives animations (hover/glow/collapse/alert/metrics) and falls back
+            // to UI-thread refract capture only when the DwmFlush vsync worker isn't running.
+            _frameTimer = new System.Windows.Forms.Timer { Interval = 16 };
+            _frameTimer.Tick += (s, e) =>
             {
-                var now = DateTime.UtcNow;
-                float dt = (float)Math.Max(0.008, Math.Min(0.06, (now - _lastAnimTick).TotalSeconds));
-                _lastAnimTick = now;
-                if (!_panel.StepAnimation(dt))
-                    _animTimer.Stop();
-            };
+                if (!_panel.Visible) { _frameTimer.Stop(); return; }
+                bool isRefract = (Config.Theme == "refract" && !Config.Borderless);
+                bool workerLive = isRefract && _panel.IsVsyncWorkerRunning;
+                bool needOverlay = false;
+                bool bgChanged = false;
+                if (isRefract && !workerLive && !_panel.IsInteracting)
+                    bgChanged = _panel.CaptureRefractLiveFrame(out needOverlay);
 
-            // Dedicated ~60 FPS live backdrop timer — active ONLY in "refract" theme (0% CPU on other themes!)
-            _refractTimer = new System.Windows.Forms.Timer { Interval = 16 };
-            _refractTimer.Tick += (s, e) => { _panel.RefreshRefractLive(); };
-            if (Config.Theme == "refract") _refractTimer.Start();
+                bool animDirty = false;
+                if (_animActive)
+                {
+                    var now = DateTime.UtcNow;
+                    float dt = (float)Math.Max(0.008, Math.Min(0.06, (now - _lastAnimTick).TotalSeconds));
+                    _lastAnimTick = now;
+                    _animActive = _panel.StepAnimation(dt, false, out animDirty);
+                }
+
+                bool panelDirty = _panel.ConsumeDirty();
+                if (bgChanged || animDirty || panelDirty)
+                {
+                    _panel.RenderLayered(needOverlay || animDirty || panelDirty);
+                    _staticFrames = 0;
+                    if (_frameTimer.Interval != 16) _frameTimer.Interval = 16;
+                }
+                else if (isRefract && !workerLive && !_animActive)
+                {
+                    _staticFrames++;
+                    int targetInt = _staticFrames >= 35 ? 32 : (_staticFrames >= 15 ? 24 : 16);
+                    if (_frameTimer.Interval != targetInt) _frameTimer.Interval = targetInt;
+                }
+
+                if (!_animActive && (!isRefract || workerLive))
+                    _frameTimer.Stop();
+            };
+            if (Config.Theme == "refract" && !Config.Borderless) _frameTimer.Start();
 
             // Coalesced ~60 FPS slider preview timer (avoids CopyFromScreen + disk I/O + full console repaint per drag tick!)
             _previewTimer = new System.Windows.Forms.Timer { Interval = 16 };
@@ -6099,6 +8856,9 @@ namespace DeskPulse
                 _saveTimer.Stop();
                 if (_savePending) { _savePending = false; SaveConfig(); }
             };
+
+            // Run edge-collapse check AFTER all timers (_frameTimer, _saveTimer) are initialized!
+            _panel.SyncCollapseAfterPosChange();
         }
 
         public void PreviewVisualFast()
@@ -6130,11 +8890,13 @@ namespace DeskPulse
 
         public void KickAnimation()
         {
-            if (!_animTimer.Enabled)
-            {
-                _lastAnimTick = DateTime.UtcNow;
-                _animTimer.Start();
-            }
+            _animActive = true;
+            _staticFrames = 0;
+            _lastAnimTick = DateTime.UtcNow;
+            if (_frameTimer == null) return;
+            if (_frameTimer.Interval != 16) _frameTimer.Interval = 16;
+            if (!_frameTimer.Enabled)
+                _frameTimer.Start();
         }
 
         public void ApplyRefreshInterval()
@@ -6143,9 +8905,214 @@ namespace DeskPulse
             SaveConfig();
         }
 
+        public void NotifyBalloon(string title, string text, ToolTipIcon icon, string clickUrl)
+        {
+            _pendingBalloonUrl = clickUrl;
+            try
+            {
+                if (_tray != null && _tray.Visible)
+                    _tray.ShowBalloonTip(5000, title, text, icon);
+            }
+            catch { }
+        }
+
+        public void SendTestAlert()
+        {
+            _panel.TriggerAlertFlash();
+            NotifyBalloon("DeskPulse 测试告警", "如果你能看到这条通知且面板边框红闪，说明告警通道工作正常。", ToolTipIcon.Info, null);
+        }
+
+        public void SyncHotKeys()
+        {
+            if (_panel != null && !_panel.IsDisposed) _panel.SyncHotKeys();
+        }
+
+        public void RefreshCollapseState()
+        {
+            if (_panel == null || _panel.IsDisposed) return;
+            if (!Config.EdgeCollapse || Config.ClickThrough || Config.LockAll || Config.Borderless)
+                _panel.ForceExpand();
+            else
+                _panel.SyncCollapseAfterPosChange();
+            SaveConfig();
+        }
+
+        public void TogglePanelVisibility()
+        {
+            if (_panel == null || _panel.IsDisposed) return;
+            if (_panel.Visible)
+            {
+                HideHoverChart(true);
+                _panel.Hide();
+                _panel.SyncWorkerParams();
+                _frameTimer.Stop();
+            }
+            else
+            {
+                BringToFrontSafe();
+                _panel.SyncWorkerParams();
+                if (Config.Theme == "refract" && !Config.Borderless && !_frameTimer.Enabled)
+                    _frameTimer.Start();
+            }
+        }
+
+        public void ToggleClickThroughHotkey()
+        {
+            Config.ClickThrough = !Config.ClickThrough;
+            if (Config.ClickThrough) _panel.ForceExpand();
+            RefreshAllVisuals(false);
+            NotifyBalloon("DeskPulse", Config.ClickThrough ? "已开启鼠标穿透（Ctrl+Alt+T 或托盘恢复）" : "已关闭鼠标穿透", ToolTipIcon.Info, null);
+        }
+
+        public void CopyPanelImage()
+        {
+            try
+            {
+                using (var bmp = _panel.CapturePanelBitmap())
+                {
+                    if (bmp == null) return;
+                    Clipboard.SetImage(bmp);
+                    NotifyBalloon("DeskPulse 截图", "面板图片已复制到剪贴板。", ToolTipIcon.Info, null);
+                }
+            }
+            catch
+            {
+                NotifyBalloon("DeskPulse 截图失败", "无法写入剪贴板，请重试。", ToolTipIcon.Warning, null);
+            }
+        }
+
+        public void SavePanelPng()
+        {
+            try
+            {
+                using (var bmp = _panel.CapturePanelBitmap())
+                {
+                    if (bmp == null) return;
+                    using (var dlg = new SaveFileDialog())
+                    {
+                        dlg.Title = "保存 DeskPulse 面板截图（保留透明通道）";
+                        dlg.Filter = "PNG 图片 (*.png)|*.png";
+                        dlg.DefaultExt = "png";
+                        dlg.FileName = "DeskPulse_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".png";
+                        if (dlg.ShowDialog() == DialogResult.OK)
+                        {
+                            bmp.Save(dlg.FileName, ImageFormat.Png);
+                            NotifyBalloon("DeskPulse 截图已保存", Path.GetFileName(dlg.FileName), ToolTipIcon.Info, null);
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                NotifyBalloon("DeskPulse 保存失败", "无法写入 PNG 文件，请检查路径权限。", ToolTipIcon.Warning, null);
+            }
+        }
+
+        public bool IsHoverChartVisible { get { return _hoverPopup != null && !_hoverPopup.IsDisposed && _hoverPopup.IsPopupVisible; } }
+
+        public void ShowHoverChart(string metric, Rectangle cellScreen, Rectangle panelScreen, string layoutMode, ThemeTokens th, TelemetrySnapshot snap)
+        {
+            if (_hoverPopup == null || _hoverPopup.IsDisposed || !Config.HoverChartEnabled) return;
+            if (_settingsForm != null && !_settingsForm.IsDisposed && _settingsForm.Visible) return;
+            _hoverPopup.ShowOrMove(metric, cellScreen, panelScreen, layoutMode, th, snap);
+        }
+
+        public void RefreshHoverChart(ThemeTokens th, TelemetrySnapshot snap)
+        {
+            if (_hoverPopup == null || _hoverPopup.IsDisposed || !_hoverPopup.IsPopupVisible) return;
+            _hoverPopup.RefreshData(th, snap);
+        }
+
+        public void HideHoverChart(bool immediate)
+        {
+            if (_hoverPopup == null || _hoverPopup.IsDisposed) return;
+            if (immediate) _hoverPopup.HideImmediate();
+            else _hoverPopup.RequestFadeOut();
+        }
+
+        public void OpenHistoryChart(string metric)
+        {
+            HideHoverChart(true);
+            if (string.IsNullOrEmpty(metric) || metric == "clock") return;
+            if (_historyForm == null || _historyForm.IsDisposed)
+            {
+                _historyForm = new HistoryChartForm(this, _telem, metric);
+                _historyForm.Show();
+            }
+            else
+            {
+                _historyForm.SetMetric(metric);
+                if (_historyForm.WindowState == FormWindowState.Minimized)
+                    _historyForm.WindowState = FormWindowState.Normal;
+                _historyForm.BringToFront();
+                _historyForm.Activate();
+            }
+        }
+
+        public void CheckForUpdates(bool manual)
+        {
+            string today = DateTime.Now.ToString("yyyy-MM-dd");
+            if (!manual && Config.LastUpdateCheck == today) return;
+            Config.LastUpdateCheck = today;
+            SaveConfig();
+
+            Task.Run(() =>
+            {
+                try
+                {
+                    // Enable TLS 1.2 (3072) without requiring .NET 4.5 enum at compile time
+                    ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
+                    var req = (HttpWebRequest)WebRequest.Create(LatestReleaseApi);
+                    req.UserAgent = "DeskPulse/" + AppVersion;
+                    req.Accept = "application/vnd.github+json";
+                    req.Timeout = 5000;
+                    req.ReadWriteTimeout = 5000;
+                    using (var resp = (HttpWebResponse)req.GetResponse())
+                    using (var sr = new StreamReader(resp.GetResponseStream(), System.Text.Encoding.UTF8))
+                    {
+                        string body = sr.ReadToEnd();
+                        var json = new JavaScriptSerializer();
+                        var dict = json.Deserialize<Dictionary<string, object>>(body);
+                        if (dict == null || !dict.ContainsKey("tag_name")) return;
+                        string tag = Convert.ToString(dict["tag_name"]).Trim();
+                        string url = dict.ContainsKey("html_url") ? Convert.ToString(dict["html_url"]) : "https://github.com/tstx-wwdz/DeskPulse/releases";
+                        string verStr = tag.TrimStart('v', 'V');
+                        Version latest, cur;
+                        if (!Version.TryParse(verStr, out latest) || !Version.TryParse(AppVersion, out cur)) return;
+
+                        if (latest > cur && (manual || Config.SkipVersion != tag))
+                        {
+                            _panel.BeginInvoke(new Action(() =>
+                            {
+                                NotifyBalloon("发现 DeskPulse 新版本 " + tag, "当前 v" + AppVersion + "，点击此通知前往 GitHub Release 下载。", ToolTipIcon.Info, url);
+                            }));
+                        }
+                        else if (manual)
+                        {
+                            _panel.BeginInvoke(new Action(() =>
+                            {
+                                NotifyBalloon("DeskPulse 已是最新版本", "当前版本 v" + AppVersion + "（最新 " + tag + "）。", ToolTipIcon.Info, null);
+                            }));
+                        }
+                    }
+                }
+                catch
+                {
+                    if (manual && _panel.IsHandleCreated)
+                    {
+                        _panel.BeginInvoke(new Action(() =>
+                        {
+                            NotifyBalloon("检查更新失败", "暂时无法连接 GitHub，请稍后再试。", ToolTipIcon.Warning, null);
+                        }));
+                    }
+                }
+            });
+        }
+
         private void BringToFrontSafe()
         {
             if (_panel == null || _panel.IsDisposed) return;
+            _panel.ForceExpand();
             _panel.Show();
             _panel.BringToFront();
             _panel.RenderLayered();
@@ -6305,6 +9272,7 @@ namespace DeskPulse
             else if (corner == "top-left") { Config.PanelX = wa.Left + pad; Config.PanelY = wa.Top + pad; }
             else if (corner == "top-center") { Config.PanelX = wa.Left + (wa.Width - _panel.Width) / 2; Config.PanelY = wa.Top + pad; }
             _panel.Location = new Point(Config.PanelX, Config.PanelY);
+            _panel.SyncCollapseAfterPosChange();
             _panel.RenderLayered();
             SaveConfig();
         }
@@ -6317,14 +9285,20 @@ namespace DeskPulse
         public void RefreshAllVisuals(bool relayout, bool resampleBackdrop)
         {
             _telem.SetFpsEnabled(Config.Metrics.Contains("fps"));
-            if (Config.Theme == "refract") { if (!_refractTimer.Enabled) _refractTimer.Start(); }
-            else { if (_refractTimer.Enabled) _refractTimer.Stop(); }
+            _staticFrames = 0;
+            if (_frameTimer.Interval != 16) _frameTimer.Interval = 16;
+            if (Config.Theme == "refract" && !Config.Borderless) { if (!_frameTimer.Enabled) _frameTimer.Start(); }
+            else if (!_animActive) { if (_frameTimer.Enabled) _frameTimer.Stop(); }
             _panel.ApplyVisualSettings(relayout, resampleBackdrop);
             if (_settingsForm != null && !_settingsForm.IsDisposed && _lastConsoleTheme != Config.Theme)
             {
                 _lastConsoleTheme = Config.Theme;
                 _settingsForm.SyncTheme();
             }
+            if (_historyForm != null && !_historyForm.IsDisposed)
+                _historyForm.SyncTheme();
+            if (Config.ClickThrough || Config.LockAll || Config.Borderless || !Config.EdgeCollapse)
+                _panel.ForceExpand();
             _saveTimer.Stop();
             _savePending = false;
             SaveConfig();
@@ -6363,8 +9337,7 @@ namespace DeskPulse
             SaveConfig();
             _telem.Stop();
             _pollTimer.Stop();
-            _animTimer.Stop();
-            _refractTimer.Stop();
+            _frameTimer.Stop();
             _previewTimer.Stop();
             _saveTimer.Stop();
             if (_wakeEvent != null) { try { _wakeEvent.Set(); _wakeEvent.Dispose(); } catch { } _wakeEvent = null; }
@@ -6373,7 +9346,11 @@ namespace DeskPulse
             _tray.Dispose();
             if (trayMenu != null && !trayMenu.IsDisposed) trayMenu.Dispose();
             if (_trayIcon != null) _trayIcon.Dispose();
+            if (_hoverPopup != null && !_hoverPopup.IsDisposed) { _hoverPopup.HideImmediate(); _hoverPopup.Dispose(); }
+            if (_historyForm != null && !_historyForm.IsDisposed) _historyForm.Close();
             if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.Close();
+            _panel.UnregisterHotKeys();
+            _panel.StopVsyncWorker();
             _panel.Close();
             ExitThread();
         }
@@ -6396,6 +9373,7 @@ namespace DeskPulse
 
         public void OpenSettings()
         {
+            HideHoverChart(true);
             if (_settingsForm != null && !_settingsForm.IsDisposed)
             {
                 _settingsForm.SyncTheme();
@@ -6508,6 +9486,8 @@ namespace DeskPulse
             autoContrastItem.Click += (s, e) => { Config.AutoContrastText = !Config.AutoContrastText; RefreshAllVisuals(false, true); };
             var pointerFxItem = new ToolStripMenuItem("指针同步动态光影");
             pointerFxItem.Click += (s, e) => { Config.PointerEffect = !Config.PointerEffect; RefreshAllVisuals(false); };
+            var collapseItem = new ToolStripMenuItem("贴边自动收起");
+            collapseItem.Click += (s, e) => { Config.EdgeCollapse = !Config.EdgeCollapse; RefreshCollapseState(); };
             var clickThruItem = new ToolStripMenuItem("鼠标穿透模式");
             clickThruItem.Click += (s, e) => { Config.ClickThrough = !Config.ClickThrough; RefreshAllVisuals(false); };
             var topItem = new ToolStripMenuItem("置顶显示");
@@ -6519,6 +9499,7 @@ namespace DeskPulse
 
             menu.Opening += (s, e) =>
             {
+                HideHoverChart(true);
                 foreach (var mi in metricItems) mi.Checked = Config.Metrics.Contains((string)mi.Tag);
                 foreach (var li in layoutItems) li.Checked = Config.LayoutMode == (string)li.Tag;
                 foreach (var ti in themeItems) ti.Checked = Config.Theme == (string)ti.Tag;
@@ -6527,6 +9508,7 @@ namespace DeskPulse
                 borderlessItem.Checked = Config.Borderless;
                 autoContrastItem.Checked = Config.AutoContrastText;
                 pointerFxItem.Checked = Config.PointerEffect;
+                collapseItem.Checked = Config.EdgeCollapse;
                 clickThruItem.Checked = Config.ClickThrough;
                 topItem.Checked = Config.TopMost;
                 lockItem.Checked = Config.LockAll;
@@ -6537,12 +9519,28 @@ namespace DeskPulse
             menu.Items.Add(borderlessItem);
             menu.Items.Add(autoContrastItem);
             menu.Items.Add(pointerFxItem);
+            menu.Items.Add(collapseItem);
             menu.Items.Add(clickThruItem);
             menu.Items.Add(topItem);
             menu.Items.Add(lockItem);
             menu.Items.Add(autoItem);
 
             menu.Items.Add(new ToolStripSeparator());
+            var histMenu = new ToolStripMenuItem("查看历史曲线");
+            histMenu.DropDown.Renderer = new DarkMenuRenderer(t);
+            foreach (var m in MetricCatalog.All)
+            {
+                if (m.Item1 == "clock") continue;
+                string mKey = m.Item1;
+                histMenu.DropDownItems.Add(m.Item2, null, (s, e) => OpenHistoryChart(mKey));
+            }
+            menu.Items.Add(histMenu);
+
+            var copyImgItem = new ToolStripMenuItem("复制面板图片", null, (s, e) => CopyPanelImage());
+            var savePngItem = new ToolStripMenuItem("保存为 PNG（含透明通道）...", null, (s, e) => SavePanelPng());
+            menu.Items.Add(copyImgItem);
+            menu.Items.Add(savePngItem);
+
             var dockMenu = new ToolStripMenuItem("快捷停靠位置");
             dockMenu.DropDown.Renderer = new DarkMenuRenderer(t);
             dockMenu.DropDownItems.Add("右上角", null, (s, e) => DockTo("top-right"));
@@ -6550,6 +9548,8 @@ namespace DeskPulse
             dockMenu.DropDownItems.Add("左上角", null, (s, e) => DockTo("top-left"));
             dockMenu.DropDownItems.Add("顶部居中", null, (s, e) => DockTo("top-center"));
             menu.Items.Add(dockMenu);
+
+            menu.Items.Add(new ToolStripMenuItem("检查更新...", null, (s, e) => CheckForUpdates(true)));
 
             if (!Native.IsAdmin())
             {
