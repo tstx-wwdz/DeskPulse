@@ -1,0 +1,15 @@
+# Compiled binary (distributed via GitHub Releases)
+DeskPulse.exe
+
+# User local layout & machine-specific settings
+layout.json
+HANDOFF.md
+
+# Temp / OS files
+*.tmp
+*.log
+*.pdb
+*.user
+Thumbs.db
+Desktop.ini
+.DS_Store
