@@ -1,5 +1,7 @@
 # DeskPulse
 
+**简体中文 | [English](./README.en.md)**
+
 一款原生 Windows 64 位一体化桌面监控面板与磨砂玻璃小组件。  
 单文件 C# 5（.NET Framework 4.x `csc.exe`）编译，**零外部依赖**（无需 Python / 浏览器 / WebView2 / 第三方运行库），开箱即用。
 
