@@ -3,15 +3,14 @@
 **[简体中文](./README.md) | English**
 
 A native 64-bit Windows unified desktop hardware monitor & frosted-glass widget.  
-Compiled from a single C# 5 source file (.NET Framework 4.x `csc.exe`) with **zero external dependencies** — no Python, no browser, no WebView2, no third-party runtimes required.
+Compiled from modular C# 5 source files under `src/` (.NET Framework 4.x `csc.exe`) into a **single zero-dependency** `DeskPulse.exe` — no Python, no browser, no WebView2, no third-party runtimes required.
 
 ---
 
 ## Features
 
-- **6 Visual Themes**:
+- **5 Visual Themes**:
   - **Refracted Glass (`refract`)**: Real-time backdrop capture via `WDA_EXCLUDEFROMCAPTURE`, precomputed rounded-rectangle SDF lookup-table refraction, half-resolution sliding BoxBlur, and edge chromatic dispersion (inspired by `ktiays/GlassExplorer`).
-  - **Liquid Glass (`liquid27`)**: Multi-layer diagonal specular highlights and inner bevel shadows (inspired by pure-CSS liquid glass in `greyd097/yzrt`).
   - **Ice Frost (`ice`)** / **Obsidian (`obsidian`)** / **Minimal Glass (`glass`)** / **Amber Gaming (`amber`)**.
 - **3 Adaptive Layouts**: Vertical Panel, 2-Column Grid, and Horizontal Status Bar — supports Compact/Standard row heights, dynamic scaling with `FontScale` (`80%–160%`) and cell height, and automatic safe sizing when switching layouts.
 - **11 Real-Time Metrics**:
@@ -21,9 +20,9 @@ Compiled from a single C# 5 source file (.NET Framework 4.x `csc.exe`) with **ze
   - Rotating dual-edge specular rim reflections following pointer angle, soft radial spotlight, and subtle opposing depth shading
   - Hovered metric row highlight with slim accent bar (respects Windows reduced-motion settings; timer stops automatically when idle for zero extra CPU)
 - **Glasmio iOS 27-Style Settings Console**:
-  - 3-tab segmented navigation: **Appearance & Glass** / **Display & Behavior** / **Metrics & Dock**
+  - 4-tab segmented navigation: **Appearance & Glass** / **Display & Behavior** / **Metrics & Dock** / **Alerts & More**
   - Custom GDI+ double-buffered switches, zero-latency sliders (synchronous thumb paint + coalesced preview + debounced save), segmented controls, theme swatch cards, ordered metric list, and click-to-add metric chips
-  - Adaptive dark/light palette (`liquid27` uses crisp light mode and syncs the Windows 11 title bar automatically)
+  - Consistent dark semantic palette synced with the Windows 11 immersive dark title bar
 
 ---
 
@@ -36,11 +35,24 @@ Compiled from a single C# 5 source file (.NET Framework 4.x `csc.exe`) with **ze
 
 ### Build from Source (Windows PowerShell 5.1)
 ```powershell
-$csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-& $csc /nologo /target:winexe /platform:x64 /optimize+ `
-  /win32icon:"DeskPulse.ico" `
-  /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll `
-  /out:"DeskPulse.exe" "DeskPulse.cs"
+.\build.ps1
+# or double-click build.bat
+```
+The script recursively collects all `.cs` files under `src\` and compiles them with the built-in .NET Framework 4.x `csc.exe` (`/warn:4 /warnaserror`) into a single `DeskPulse.exe`.
+
+### Source Layout
+```text
+src/
+  Program.cs
+  Config/AppConfig.cs
+  Theme/ThemePalette.cs, MetricCatalog.cs
+  Native/Native.cs
+  Telemetry/TelemetrySnapshot.cs, HistoryRing.cs, TelemetryService.cs
+  Drawing/VectorIcons.cs, Gfx.cs, DarkMenuRenderer.cs
+  Panel/DeskPulsePanel.{cs,Refract.cs,Animation.cs,Input.cs,Draw.cs}
+  Console/GlasmioControls.cs, SettingsForm.cs
+  Features/AlertEngine.cs, HistoryChartForm.cs, HoverHistoryPopup.cs
+  App/DeskManager.cs
 ```
 
 ---
@@ -65,7 +77,7 @@ $csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 
 1. **GPU Telemetry**: Collected asynchronously via silent `nvidia-smi` calls (requires an NVIDIA GPU and driver).
 2. **FPS Metric**: Requires NVIDIA FrameViewSDK (`PresentMon_x64.exe`) and restarting DeskPulse as Administrator via the right-click menu ("Restart as Admin (Enable FPS)") for ETW capture.
-3. **Screenshot Visibility in `refract` Theme**: The `refract` theme enables `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` so it can capture the desktop behind it without occlusion. Screenshot/capture tools will not see the panel in this mode (it displays normally to your eyes); switch to any of the other 5 themes if you need to capture it.
+3. **Screenshot Visibility in `refract` Theme**: The `refract` theme enables `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` so it can capture the desktop behind it without occlusion. External screenshot/capture tools will not see the panel in this mode; use the panel's right-click **Copy Panel Image / Save as PNG**, or switch to any of the other 4 themes.
 4. **Privacy**: All settings are stored locally in `layout.json` next to the executable; no data is uploaded anywhere.
 
 ---
@@ -73,5 +85,4 @@ $csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 ## Credits & References
 
 - [ktiays/GlassExplorer](https://github.com/ktiays/GlassExplorer) (real-time optical refraction & dynamic highlight concepts)
-- [greyd097/yzrt](https://gitee.com/greyd097/yzrt/tree/master/) (pure-CSS liquid glass aesthetic & lighting references)
 - **Glasmio** (iOS 27 Liquid Glass design tokens & control proportions)
