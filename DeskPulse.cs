@@ -99,17 +99,18 @@ namespace DeskPulse
         public void Normalize()
         {
             if (string.IsNullOrEmpty(Theme)) Theme = "glass";
+            if (Array.IndexOf(ThemePalette.Order, Theme) < 0) Theme = "ice";
             if (double.IsNaN(Opacity) || Opacity <= 0.05) Opacity = 0.72;
             Opacity = Math.Max(0.20, Math.Min(1.0, Opacity));
             if (CardRadius <= 0) CardRadius = 16;
             CardRadius = Math.Max(4, Math.Min(28, CardRadius));
-            if (RefreshMs < 400) RefreshMs = 1200;
+            if (RefreshMs <= 0) RefreshMs = 1200;
             RefreshMs = Math.Max(500, Math.Min(5000, RefreshMs));
             if (LayoutMode != "vertical" && LayoutMode != "grid" && LayoutMode != "horizontal")
                 LayoutMode = "vertical";
             if (ContrastMode != "invert" && ContrastMode != "bw")
                 ContrastMode = "bw";
-            GlassRefraction = Math.Max(0, Math.Min(100, GlassRefraction <= 0 ? 48 : GlassRefraction));
+            GlassRefraction = Math.Max(0, Math.Min(100, GlassRefraction));
             GlassBlur = Math.Max(0, Math.Min(20, GlassBlur));
             GlassChroma = Math.Max(0, Math.Min(12, GlassChroma));
             if (FontScale <= 0) FontScale = 120;
@@ -117,16 +118,29 @@ namespace DeskPulse
             if (Widgets == null) Widgets = new List<WidgetConfig>();
             if (Metrics == null) Metrics = new List<string>();
 
+            // Build valid metric whitelist from MetricCatalog
+            var validMetrics = new HashSet<string>();
+            foreach (var mt in MetricCatalog.All) validMetrics.Add(mt.Item1);
+
             // Migrate legacy scattered Widgets list cleanly on first v3 run
             if (Metrics.Count == 0 && Widgets.Count > 0)
             {
                 var seen = new HashSet<string>();
                 foreach (var w in Widgets)
                 {
-                    if (w != null && !string.IsNullOrEmpty(w.Metric) && seen.Add(w.Metric))
+                    if (w != null && !string.IsNullOrEmpty(w.Metric) && validMetrics.Contains(w.Metric) && seen.Add(w.Metric))
                         Metrics.Add(w.Metric);
                 }
             }
+            // Filter null/empty, deduplicate, and drop unknown metric ids
+            var clean = new List<string>();
+            var dedup = new HashSet<string>();
+            foreach (var m in Metrics)
+            {
+                if (!string.IsNullOrEmpty(m) && validMetrics.Contains(m) && dedup.Add(m))
+                    clean.Add(m);
+            }
+            Metrics = clean;
             if (Metrics.Count == 0)
             {
                 Metrics = new List<string> { "cpu", "ram", "gpu_temp", "net" };
@@ -355,6 +369,7 @@ namespace DeskPulse
 
         public static string Title(string metric)
         {
+            if (string.IsNullOrEmpty(metric)) return "";
             foreach (var t in All)
                 if (t.Item1 == metric) return t.Item2;
             return metric.ToUpperInvariant();
@@ -381,6 +396,7 @@ namespace DeskPulse
 
         [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
         [DllImport("user32.dll", SetLastError = true)] public static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint dwAffinity);
+        [DllImport("user32.dll", SetLastError = true)] public static extern bool DestroyIcon(IntPtr hIcon);
         [DllImport("user32.dll")] public static extern bool SystemParametersInfo(int uiAction, int uiParam, ref bool pvParam, int fWinIni);
         [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
         public static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref POINT pptDst, ref SIZE psize, IntPtr hdcSrc, ref POINT pprSrc, int crKey, ref BLENDFUNCTION pblend, int dwFlags);
@@ -608,7 +624,7 @@ namespace DeskPulse
         public bool FpsActive;
         public bool FpsNeedsAdmin;
         public bool FpsToolFound;
-        public string GpuName = "RTX 5070 Laptop";
+        public string GpuName = "NVIDIA GPU";
         public int CpuCores = Environment.ProcessorCount;
         public TimeSpan Uptime;
 
@@ -631,7 +647,7 @@ namespace DeskPulse
         private long _prevBytesRecv, _prevBytesSent;
         private DateTime _prevNetTime = DateTime.UtcNow;
         private bool _hasNetPrev;
-        private bool _nvBusy;
+        private volatile bool _nvBusy;
         private int _tick;
 
         // Real per-app FPS streaming via installed PresentMon_x64.exe (requires Admin ETW rights)
@@ -687,7 +703,10 @@ namespace DeskPulse
                         CreateNoWindow = true
                     };
                     var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
+                    // Drain stderr continuously so the pipe buffer never fills and deadlocks PresentMon
+                    p.ErrorDataReceived += (s, e) => { };
                     p.Start();
+                    p.BeginErrorReadLine();
                     _pmProc = p;
                     Task.Run(() => ReadPresentMonStream(p));
                 }
@@ -1026,30 +1045,60 @@ namespace DeskPulse
             try
             {
                 var psi = new ProcessStartInfo("nvidia-smi",
-                    "--query-gpu=temperature.gpu,utilization.gpu,memory.used,memory.total,power.draw,clocks.gr --format=csv,noheader,nounits")
+                    "--query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total,power.draw,clocks.gr --format=csv,noheader,nounits")
                 {
                     RedirectStandardOutput = true,
+                    RedirectStandardError = true,
                     UseShellExecute = false,
                     CreateNoWindow = true
                 };
                 using (var p = Process.Start(psi))
                 {
                     if (p == null) return;
-                    string line = p.StandardOutput.ReadLine();
-                    p.WaitForExit(2000);
+                    string firstLine = null;
+                    var lineReady = new object();
+                    p.OutputDataReceived += (s, e) =>
+                    {
+                        if (!string.IsNullOrWhiteSpace(e.Data))
+                        {
+                            lock (lineReady)
+                            {
+                                if (firstLine == null) firstLine = e.Data;
+                            }
+                        }
+                    };
+                    p.ErrorDataReceived += (s, e) => { };
+                    p.BeginOutputReadLine();
+                    p.BeginErrorReadLine();
+
+                    if (!p.WaitForExit(2000))
+                    {
+                        try { p.Kill(); } catch { }
+                        return;
+                    }
+                    p.WaitForExit(); // flush async output handlers
+
+                    string line;
+                    lock (lineReady) { line = firstLine; }
                     if (string.IsNullOrWhiteSpace(line)) return;
+
                     var parts = line.Split(',');
-                    if (parts.Length < 6) return;
+                    if (parts.Length < 7) return;
+                    string gName = parts[0].Trim();
+                    gName = gName.Replace("NVIDIA GeForce ", "").Replace(" GPU", "").Trim();
                     float temp, usage, vUsed, vTotal, power;
                     int clk;
-                    float.TryParse(parts[0].Trim(), out temp);
-                    float.TryParse(parts[1].Trim(), out usage);
-                    float.TryParse(parts[2].Trim(), out vUsed);
-                    float.TryParse(parts[3].Trim(), out vTotal);
-                    float.TryParse(parts[4].Trim(), out power);
-                    int.TryParse(parts[5].Trim(), out clk);
+                    var inv = System.Globalization.CultureInfo.InvariantCulture;
+                    var ns = System.Globalization.NumberStyles.Float;
+                    float.TryParse(parts[1].Trim(), ns, inv, out temp);
+                    float.TryParse(parts[2].Trim(), ns, inv, out usage);
+                    float.TryParse(parts[3].Trim(), ns, inv, out vUsed);
+                    float.TryParse(parts[4].Trim(), ns, inv, out vTotal);
+                    float.TryParse(parts[5].Trim(), ns, inv, out power);
+                    int.TryParse(parts[6].Trim(), System.Globalization.NumberStyles.Integer, inv, out clk);
                     lock (_lock)
                     {
+                        if (!string.IsNullOrEmpty(gName)) Data.GpuName = gName;
                         Data.GpuTemp = temp;
                         Data.GpuUsage = usage;
                         Data.VramUsedMB = (int)Math.Round(vUsed);
@@ -1301,6 +1350,15 @@ namespace DeskPulse
         }
 
         public static Color ShadowBaseColor = Color.Black;
+
+        // Shared UI-thread StringFormat instances (avoids per-frame GDI handle leaks)
+        public static readonly StringFormat FmtEllipsisNoWrap = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+        public static readonly StringFormat FmtMidEllipsisNoWrap = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+        public static readonly StringFormat FmtCenter = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        public static readonly StringFormat FmtCenterNoWrap = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
+        public static readonly StringFormat FmtCenterEllipsisNoWrap = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+        public static readonly StringFormat FmtFarCenter = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center };
+        public static readonly StringFormat FmtFarBottomEllipsisNoWrap = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Far, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
 
         public static double LinearChannel(int c)
         {
@@ -1594,7 +1652,7 @@ namespace DeskPulse
         private void SyncCaptureAffinity()
         {
             if (!IsHandleCreated) return;
-            bool want = _mgr.Config.Theme == "refract";
+            bool want = (_mgr.Config.Theme == "refract" && !_mgr.Config.Borderless);
             if (want == _wdaActive) return;
             try
             {
@@ -3929,16 +3987,14 @@ namespace DeskPulse
                 using (var tf = new Font(_fontCjk, tagSz, FontStyle.Bold, GraphicsUnit.Pixel))
                 using (var tb = new SolidBrush(th.TextPrimary))
                 {
-                    var fmt = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-                    Gfx.DrawShadowString(g, tag, tf, tb, new RectangleF(textLeft, tTop, textW, tagSz * 1.35f), fmt, shadow, shAlpha);
+                    Gfx.DrawShadowString(g, tag, tf, tb, new RectangleF(textLeft, tTop, textW, tagSz * 1.35f), Gfx.FmtEllipsisNoWrap, shadow, shAlpha);
                 }
                 if (!string.IsNullOrEmpty(sub))
                 {
                     using (var sf = new Font(isNet ? _fontMono : _fontCjk, subSz, FontStyle.Regular, GraphicsUnit.Pixel))
                     using (var sb = new SolidBrush(th.TextSecondary))
                     {
-                        var fmt = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-                        Gfx.DrawShadowString(g, sub, sf, sb, new RectangleF(textLeft, tTop + tagSz * 1.22f + lineGap, textW, subSz * 1.35f), fmt, shadow, shAlpha);
+                        Gfx.DrawShadowString(g, sub, sf, sb, new RectangleF(textLeft, tTop + tagSz * 1.22f + lineGap, textW, subSz * 1.35f), Gfx.FmtEllipsisNoWrap, shadow, shAlpha);
                     }
                 }
 
@@ -3956,8 +4012,7 @@ namespace DeskPulse
             using (var tf = new Font(_fontCjk, tagFontSz, FontStyle.Bold, GraphicsUnit.Pixel))
             using (var tb = new SolidBrush(th.TextSecondary))
             {
-                var fmt = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-                Gfx.DrawShadowString(g, tag, tf, tb, new RectangleF(cell.X + padX + iconSize + 6f, hy, innerW - iconSize - 62f, headerH), fmt, shadow, shAlpha);
+                Gfx.DrawShadowString(g, tag, tf, tb, new RectangleF(cell.X + padX + iconSize + 6f, hy, innerW - iconSize - 62f, headerH), Gfx.FmtMidEllipsisNoWrap, shadow, shAlpha);
             }
 
             // Hide status pill cleanly in horizontal mode only when hover toolbar occupies top-right
@@ -3976,8 +4031,7 @@ namespace DeskPulse
                     { g.FillPath(pbg, pp); g.DrawPath(pbd, pp); }
                     using (var pt = new SolidBrush(Gfx.Lerp(statusColor, _bgIsLight && cfg.AutoContrastText ? Color.Black : Color.White, _bgIsLight && cfg.AutoContrastText ? 0.28f : 0.45f)))
                     {
-                        var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                        g.DrawString(statusText, bf, pt, pill, fmt);
+                        g.DrawString(statusText, bf, pt, pill, Gfx.FmtCenter);
                     }
                 }
             }
@@ -4016,8 +4070,7 @@ namespace DeskPulse
                     using (var sf = new Font(isNet ? _fontMono : _fontCjk, subSz, FontStyle.Regular, GraphicsUnit.Pixel))
                     using (var sb = new SolidBrush(th.TextSecondary))
                     {
-                        var fmt = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Far, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-                        Gfx.DrawShadowString(g, sub, sf, sb, new RectangleF(rightX + 6f, valBottomY - subSz * 1.4f, availR, subSz * 1.55f), fmt, shadow, shAlpha);
+                        Gfx.DrawShadowString(g, sub, sf, sb, new RectangleF(rightX + 6f, valBottomY - subSz * 1.4f, availR, subSz * 1.55f), Gfx.FmtFarBottomEllipsisNoWrap, shadow, shAlpha);
                     }
                 }
             }
@@ -4679,8 +4732,7 @@ namespace DeskPulse
                 using (var vf = new Font("Cascadia Mono", Math.Max(10f, 11f * _s), FontStyle.Regular, GraphicsUnit.Pixel))
                 using (var vb = new SolidBrush(_dragging ? _t.Accent : _t.TextSecondary))
                 {
-                    var fmt = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center };
-                    g.DrawString(txt, vf, vb, valRect, fmt);
+                    g.DrawString(txt, vf, vb, valRect, Gfx.FmtFarCenter);
                 }
             }
         }
@@ -4831,8 +4883,7 @@ namespace DeskPulse
                 using (var f = new Font("Microsoft YaHei UI", fontSize, sel ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
                 using (var b = new SolidBrush(col))
                 {
-                    var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-                    g.DrawString(_items[i], f, b, cell, fmt);
+                    g.DrawString(_items[i], f, b, cell, Gfx.FmtCenterEllipsisNoWrap);
                 }
             }
         }
@@ -4939,8 +4990,7 @@ namespace DeskPulse
             using (var f = new Font("Microsoft YaHei UI", Math.Max(10.5f, 11.2f * _s), Prominent ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
             using (var b = new SolidBrush(fg))
             {
-                var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-                g.DrawString(Text, f, b, rect, fmt);
+                g.DrawString(Text, f, b, rect, Gfx.FmtCenterEllipsisNoWrap);
             }
         }
     }
@@ -5094,8 +5144,7 @@ namespace DeskPulse
                     using (var nf = new Font("Cascadia Mono", Math.Max(9f, 9.8f * _s), FontStyle.Bold, GraphicsUnit.Pixel))
                     using (var ntb = new SolidBrush(sel ? _t.OnAccent : _t.TextSecondary))
                     {
-                        var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                        g.DrawString((idx + 1).ToString(), nf, ntb, badge, fmt);
+                        g.DrawString((idx + 1).ToString(), nf, ntb, badge, Gfx.FmtCenter);
                     }
 
                     // Metric title
@@ -5104,8 +5153,7 @@ namespace DeskPulse
                     using (var tf = new Font("Microsoft YaHei UI", Math.Max(10.5f, 11.5f * _s), sel ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
                     using (var tb = new SolidBrush(_t.TextPrimary))
                     {
-                        var fmt = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-                        g.DrawString(title, tf, tb, txtRect, fmt);
+                        g.DrawString(title, tf, tb, txtRect, Gfx.FmtMidEllipsisNoWrap);
                     }
 
                     // Subtle grab lines on right (iOS 27 Lists.webp style)
@@ -5867,8 +5915,7 @@ namespace DeskPulse
             using (var f = new Font("Microsoft YaHei UI", S(10.2f), FontStyle.Bold, GraphicsUnit.Pixel))
             using (var b = new SolidBrush(_t.TextPrimary))
             {
-                var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
-                g.DrawString(th.Name, f, b, new RectangleF(S(18), 0, rect.Width - S(22), rect.Height), fmt);
+                g.DrawString(th.Name, f, b, new RectangleF(S(18), 0, rect.Width - S(22), rect.Height), Gfx.FmtCenterNoWrap);
             }
         }
 
@@ -5922,8 +5969,7 @@ namespace DeskPulse
                         g.FillPath(pb, pp);
                     using (var ptb = new SolidBrush(pillFg))
                     {
-                        var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                        g.DrawString(badgeTxt, bf, ptb, pr, fmt);
+                        g.DrawString(badgeTxt, bf, ptb, pr, Gfx.FmtCenter);
                     }
                 }
             }
@@ -5932,8 +5978,7 @@ namespace DeskPulse
             using (var nf = new Font("Microsoft YaHei UI", S(11.5f), active ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
             using (var nb = new SolidBrush(tk.TextPrimary))
             {
-                var fmt = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-                g.DrawString(tk.Name, nf, nb, new RectangleF(S(10), S(23), r.Width - S(18), S(18)), fmt);
+                g.DrawString(tk.Name, nf, nb, new RectangleF(S(10), S(23), r.Width - S(18), S(18)), Gfx.FmtMidEllipsisNoWrap);
             }
         }
     }
@@ -5953,31 +5998,40 @@ namespace DeskPulse
         private readonly System.Windows.Forms.Timer _saveTimer;
         private bool _savePending;
         private readonly NotifyIcon _tray;
-        private readonly string _cfgPath;
+        private readonly Icon _trayIcon;
+        private string _cfgPath;
+        private readonly string _fallbackCfgPath;
         private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
         private SettingsForm _settingsForm;
         private DateTime _lastAnimTick = DateTime.UtcNow;
         private string _lastMenuTheme = "";
         private string _lastConsoleTheme = "";
+        private EventWaitHandle _wakeEvent;
+        private volatile bool _exiting;
+        private static readonly Font MenuFont = new Font("Microsoft YaHei UI", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel);
+        private static readonly Font MenuBoldFont = new Font("Microsoft YaHei UI", 12.5f, FontStyle.Bold, GraphicsUnit.Pixel);
 
         private const string RunKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
         private const string AppName = "DeskPulseWidget";
+        internal const string WakeEventName = "DeskPulse_Wake_Event";
 
         public DeskManager()
         {
             _cfgPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "layout.json");
+            _fallbackCfgPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DeskPulse", "layout.json");
             LoadConfig();
 
             _lastMenuTheme = Config.Theme;
             _lastConsoleTheme = Config.Theme;
+            _trayIcon = CreateTrayIcon();
             _tray = new NotifyIcon
             {
-                Icon = CreateTrayIcon(),
+                Icon = _trayIcon,
                 Text = "DeskPulse 桌面监控面板",
                 Visible = true,
                 ContextMenuStrip = BuildContextMenu()
             };
-            _tray.DoubleClick += (s, e) => { _panel.Show(); _panel.BringToFront(); _panel.RenderLayered(); };
+            _tray.DoubleClick += (s, e) => BringToFrontSafe();
 
             _telem.SetFpsEnabled(Config.Metrics.Contains("fps"));
             _telem.Poll();
@@ -5985,6 +6039,26 @@ namespace DeskPulse
             _telem.Poll();
             _panel = new DeskPulsePanel(this, _telem.Snapshot());
             _panel.Show();
+
+            // Listen for second-instance wake signal so double-clicking exe again focuses existing panel
+            try
+            {
+                bool createdNew;
+                _wakeEvent = new EventWaitHandle(false, EventResetMode.AutoReset, WakeEventName, out createdNew);
+                Task.Run(() =>
+                {
+                    while (!_exiting)
+                    {
+                        try
+                        {
+                            if (_wakeEvent.WaitOne(500) && !_exiting && _panel.IsHandleCreated)
+                                _panel.BeginInvoke(new Action(BringToFrontSafe));
+                        }
+                        catch { break; }
+                    }
+                });
+            }
+            catch { }
 
             _pollTimer = new System.Windows.Forms.Timer { Interval = Config.RefreshMs };
             _pollTimer.Tick += (s, e) =>
@@ -6069,6 +6143,14 @@ namespace DeskPulse
             SaveConfig();
         }
 
+        private void BringToFrontSafe()
+        {
+            if (_panel == null || _panel.IsDisposed) return;
+            _panel.Show();
+            _panel.BringToFront();
+            _panel.RenderLayered();
+        }
+
         private static Icon CreateTrayIcon()
         {
             using (var bmp = new Bitmap(32, 32))
@@ -6084,30 +6166,87 @@ namespace DeskPulse
                     pp.LineJoin = LineJoin.Round; pp.StartCap = LineCap.Round; pp.EndCap = LineCap.Round;
                     g.DrawLines(pp, new[] { new PointF(6, 17), new PointF(11, 17), new PointF(14, 9), new PointF(18, 23), new PointF(21, 17), new PointF(26, 17) });
                 }
-                return Icon.FromHandle(bmp.GetHicon());
+                IntPtr hIcon = bmp.GetHicon();
+                try
+                {
+                    using (var temp = Icon.FromHandle(hIcon))
+                        return (Icon)temp.Clone(); // owns managed copy; safe to destroy native handle!
+                }
+                finally { Native.DestroyIcon(hIcon); }
             }
         }
 
         private void LoadConfig()
         {
-            try
+            string readPath = _cfgPath;
+            if (!File.Exists(readPath) && File.Exists(_fallbackCfgPath))
+                readPath = _cfgPath = _fallbackCfgPath;
+
+            if (File.Exists(readPath))
             {
-                if (File.Exists(_cfgPath))
+                try
                 {
-                    Config = _json.Deserialize<AppConfig>(File.ReadAllText(_cfgPath));
-                    if (Config != null) { Config.Normalize(); return; }
+                    string raw = File.ReadAllText(readPath);
+                    var loaded = _json.Deserialize<AppConfig>(raw);
+                    if (loaded != null)
+                    {
+                        Config = loaded;
+                        Config.Normalize();
+                        return;
+                    }
                 }
+                catch { }
+
+                // Back up corrupt config file so user settings are never silently overwritten
+                try
+                {
+                    string bak = readPath + ".bak";
+                    File.Copy(readPath, bak, true);
+                }
+                catch { }
             }
-            catch { }
             Config = new AppConfig();
             Config.Normalize();
             SaveConfig();
         }
 
+        private bool TryWriteConfigAtomic(string path, string content)
+        {
+            string dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                Directory.CreateDirectory(dir);
+            string tmp = path + ".tmp";
+            File.WriteAllText(tmp, content, System.Text.Encoding.UTF8);
+            if (File.Exists(path))
+                File.Replace(tmp, path, null, true);
+            else
+                File.Move(tmp, path);
+            return true;
+        }
+
         public void SaveConfig()
         {
-            try { File.WriteAllText(_cfgPath, _json.Serialize(Config)); }
+            string data;
+            try { data = _json.Serialize(Config); }
+            catch { return; }
+
+            try
+            {
+                TryWriteConfigAtomic(_cfgPath, data);
+                return;
+            }
             catch { }
+
+            // Fallback to %AppData%\DeskPulse\layout.json if app directory is read-only (e.g., Program Files)
+            if (!string.Equals(_cfgPath, _fallbackCfgPath, StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    TryWriteConfigAtomic(_fallbackCfgPath, data);
+                    _cfgPath = _fallbackCfgPath;
+                }
+                catch { }
+            }
         }
 
         public void AddMetric(string metric)
@@ -6194,41 +6333,63 @@ namespace DeskPulse
             if (_panel.IsHandleCreated && _lastMenuTheme != Config.Theme)
             {
                 _lastMenuTheme = Config.Theme;
-            _lastConsoleTheme = Config.Theme;
+                _lastConsoleTheme = Config.Theme;
                 _panel.BeginInvoke(new Action(() =>
                 {
                     var oldTray = _tray.ContextMenuStrip;
                     var newTray = BuildContextMenu();
                     _tray.ContextMenuStrip = newTray;
-                    if (oldTray != null && !oldTray.Visible) oldTray.Dispose();
+                    DisposeMenuSafe(oldTray);
 
+                    var oldPanelMenu = _panel.ContextMenuStrip;
                     var newPanelMenu = BuildContextMenu();
                     _panel.RefreshContextMenu(newPanelMenu);
+                    if (oldPanelMenu != null && oldPanelMenu != oldTray && oldPanelMenu != newPanelMenu)
+                        DisposeMenuSafe(oldPanelMenu);
                 }));
             }
+        }
+
+        private static void DisposeMenuSafe(ContextMenuStrip menu)
+        {
+            if (menu == null || menu.IsDisposed) return;
+            if (!menu.Visible) menu.Dispose();
+            else menu.Closed += (s, e) => { try { menu.Dispose(); } catch { } };
+        }
+
+        private void ShutdownClean()
+        {
+            _exiting = true;
+            SaveConfig();
+            _telem.Stop();
+            _pollTimer.Stop();
+            _animTimer.Stop();
+            _refractTimer.Stop();
+            _previewTimer.Stop();
+            _saveTimer.Stop();
+            if (_wakeEvent != null) { try { _wakeEvent.Set(); _wakeEvent.Dispose(); } catch { } _wakeEvent = null; }
+            var trayMenu = _tray.ContextMenuStrip;
+            _tray.Visible = false;
+            _tray.Dispose();
+            if (trayMenu != null && !trayMenu.IsDisposed) trayMenu.Dispose();
+            if (_trayIcon != null) _trayIcon.Dispose();
+            if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.Close();
+            _panel.Close();
+            ExitThread();
         }
 
         public void RestartAsAdmin()
         {
             try
             {
+                SaveConfig(); // flush config BEFORE launching elevated replacement
                 var psi = new ProcessStartInfo(Application.ExecutablePath, "--wait")
                 {
                     UseShellExecute = true,
                     Verb = "runas"
                 };
                 Process.Start(psi);
-                SaveConfig();
-                _telem.Stop();
-                _pollTimer.Stop();
-                _animTimer.Stop();
-                _refractTimer.Stop();
-                _previewTimer.Stop();
-                _saveTimer.Stop();
-                _tray.Visible = false;
-                if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.Close();
-                _panel.Close();
-                ExitThread();
+                ShutdownClean();
             }
             catch { }
         }
@@ -6248,8 +6409,18 @@ namespace DeskPulse
 
         public bool IsAutoStart()
         {
-            using (var k = Registry.CurrentUser.OpenSubKey(RunKey, false))
-                return k != null && k.GetValue(AppName) != null;
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(RunKey, false))
+                {
+                    if (k == null) return false;
+                    string val = k.GetValue(AppName) as string;
+                    if (string.IsNullOrWhiteSpace(val)) return false;
+                    string regPath = val.Trim().Trim('"');
+                    return string.Equals(regPath, Application.ExecutablePath, StringComparison.OrdinalIgnoreCase);
+                }
+            }
+            catch { return false; }
         }
 
         public void SetAutoStart(bool enable)
@@ -6268,12 +6439,12 @@ namespace DeskPulse
             var menu = new ContextMenuStrip
             {
                 Renderer = new DarkMenuRenderer(t),
-                Font = new Font("Microsoft YaHei UI", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel),
+                Font = MenuFont,
                 ShowImageMargin = true,
                 Padding = new Padding(2, 4, 2, 4)
             };
 
-            var settingsItem = new ToolStripMenuItem("控制台与设置...") { Font = new Font("Microsoft YaHei UI", 12.5f, FontStyle.Bold, GraphicsUnit.Pixel) };
+            var settingsItem = new ToolStripMenuItem("控制台与设置...") { Font = MenuBoldFont };
             settingsItem.Click += (s, e) => OpenSettings();
             menu.Items.Add(settingsItem);
 
@@ -6386,20 +6557,7 @@ namespace DeskPulse
                 menu.Items.Add(elevItem);
             }
 
-            var exitItem = new ToolStripMenuItem("退出 DeskPulse", null, (s, e) =>
-            {
-                SaveConfig();
-                _telem.Stop();
-                _pollTimer.Stop();
-                _animTimer.Stop();
-                _refractTimer.Stop();
-                _previewTimer.Stop();
-                _saveTimer.Stop();
-                _tray.Visible = false;
-                if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.Close();
-                _panel.Close();
-                ExitThread();
-            }) { Tag = "danger" };
+            var exitItem = new ToolStripMenuItem("退出 DeskPulse", null, (s, e) => ShutdownClean()) { Tag = "danger" };
             menu.Items.Add(exitItem);
 
             return menu;
@@ -6414,17 +6572,37 @@ namespace DeskPulse
             Native.SetProcessDPIAware();
             bool waitPrev = args != null && args.Contains("--wait");
             bool isNew;
+            bool ownsMutex = false;
             using (var m = new Mutex(true, "DeskPulse_SingleInstance_Mutex", out isNew))
             {
-                if (!isNew)
+                ownsMutex = isNew;
+                try
                 {
-                    if (!waitPrev) return;
-                    try { if (!m.WaitOne(4000)) return; }
-                    catch (AbandonedMutexException) { }
+                    if (!isNew)
+                    {
+                        if (!waitPrev)
+                        {
+                            // Signal existing instance to surface the panel
+                            try
+                            {
+                                using (var ev = EventWaitHandle.OpenExisting(DeskManager.WakeEventName))
+                                    ev.Set();
+                            }
+                            catch { }
+                            return;
+                        }
+                        try { ownsMutex = m.WaitOne(4000); }
+                        catch (AbandonedMutexException) { ownsMutex = true; }
+                        if (!ownsMutex) return;
+                    }
+                    Application.EnableVisualStyles();
+                    Application.SetCompatibleTextRenderingDefault(false);
+                    Application.Run(new DeskManager());
                 }
-                Application.EnableVisualStyles();
-                Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new DeskManager());
+                finally
+                {
+                    if (ownsMutex) { try { m.ReleaseMutex(); } catch { } }
+                }
             }
         }
     }
